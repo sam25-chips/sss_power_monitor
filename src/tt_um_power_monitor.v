@@ -153,7 +153,14 @@ module tt_um_power_monitor (
     reg [5:0]  scnt;
     reg        win_end;                    // 1-cycle: sums are complete
 
+    // The three products complete in separate time slots, so one
+    // accumulator adder is sufficient for all three running sums.
     wire signed [21:0] term = {6'd0, nxt_prod};
+    wire [21:0] acc_base = (op == 2'd0) ? {1'b0, acc_v2} :
+                           (op == 2'd1) ? {1'b0, acc_i2} : acc_p;
+    wire        acc_sub  = (op == 2'd2) && p_neg;
+    wire [21:0] acc_operand = term ^ {22{acc_sub}};
+    wire [21:0] acc_sum = acc_base + acc_operand + acc_sub;
 
     always @(posedge clk or negedge rst_n)
         if (!rst_n) begin
@@ -164,10 +171,10 @@ module tt_um_power_monitor (
                 acc_v2 <= 0; acc_i2 <= 0; acc_p <= 0;
             end else if (op_done) begin
                 case (op)
-                    2'd0: acc_v2 <= acc_v2 + term;
-                    2'd1: acc_i2 <= acc_i2 + term;
+                    2'd0: acc_v2 <= acc_sum[20:0];
+                    2'd1: acc_i2 <= acc_sum[20:0];
                     default: begin
-                        acc_p   <= p_neg ? acc_p - term : acc_p + term;
+                        acc_p   <= acc_sum;
                         scnt    <= scnt + 1'b1;
                         win_end <= &scnt;
                     end
@@ -189,7 +196,15 @@ module tt_um_power_monitor (
     integer k;
 
     wire        peak_hit = new_sample & (i_mag > peak_lim);    // fast path
-    wire [24:0] heat_up  = {1'b0, heat} + (w_i - pick2);
+
+    // Share one 24-bit add/subtract datapath between thermal heating and
+    // cooling. The overload delta is deliberately kept at 16 bits.
+    wire        heat_rise = (w_i > pick2);
+    wire [15:0] heat_delta = w_i - pick2;
+    wire [23:0] heat_cool = heat >> COOL_SHIFT;
+    wire [23:0] heat_operand = heat_rise ? {8'd0, heat_delta} : ~heat_cool;
+    wire [24:0] heat_next = {1'b0, heat} + {1'b0, heat_operand}
+                           + (heat_rise ? 25'd0 : 25'd1);
 
     always @(posedge clk or negedge rst_n)
         if (!rst_n) begin
@@ -217,13 +232,13 @@ module tt_um_power_monitor (
                     end
                     // inverse-time thermal element
                     if (!trip_th) begin
-                        if (w_i > pick2) begin
-                            heat <= heat_up[24] ? 24'hFFFFFF : heat_up[23:0];
+                        if (heat_rise) begin
+                            heat <= heat_next[24] ? 24'hFFFFFF : heat_next[23:0];
                             if (heat_lim != 16'hFFFF &&
-                                heat_up >= {1'b0, heat_lim, 8'h00})
+                                heat_next >= {1'b0, heat_lim, 8'h00})
                                 trip_th <= 1'b1;
                         end else
-                            heat <= heat - (heat >> COOL_SHIFT);
+                            heat <= heat_next[23:0];
                     end
                 end
             end
