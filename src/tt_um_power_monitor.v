@@ -139,12 +139,12 @@ module tt_um_power_monitor (
         end
 
     //---------------- accumulators (22 bits = 16 + log2(64)) ------------------
-    reg [21:0] acc_v2, acc_i2;
-    reg signed [21:0] acc_p;
+    reg [20:0] acc_v2, acc_i2;
+    reg signed [20:0] acc_p;
     reg [5:0]  scnt;
     reg        win_end;                    // 1-cycle: sums are complete
 
-    wire [21:0] term = {6'd0, nxt_prod};
+    wire signed [20:0] term = {4'd0, nxt_prod};
 
     always @(posedge clk or negedge rst_n)
         if (!rst_n) begin
@@ -167,9 +167,9 @@ module tt_um_power_monitor (
         end
 
     //---------------- window results and protection ---------------------------
-    wire [15:0] w_v = acc_v2[21:6];
-    wire [15:0] w_i = acc_i2[21:6];
-    wire signed [15:0] w_p = acc_p[21:6];
+    wire [15:0] w_v = {1'b0, acc_v2[20:6]};
+    wire [15:0] w_i = {1'b0, acc_i2[20:6]};
+    wire signed [15:0] w_p = {{1{acc_p[20]}}, acc_p[20:6]};
     wire [15:0] p_abs = w_p[15] ? (~w_p + 16'd1) : w_p;
 
     wire [3:0] viol = {p_abs > op_lim, w_i > oc2, w_v < uv2, w_v > ov2};
