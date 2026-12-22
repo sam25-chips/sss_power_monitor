@@ -138,13 +138,13 @@ module tt_um_power_monitor (
             end
         end
 
-    //---------------- accumulators (22 bits = 16 + log2(64)) ------------------
+    //---------------- accumulators (21 bits; signed range includes -128*128*64) ------------------
     reg [20:0] acc_v2, acc_i2;
     reg signed [20:0] acc_p;
     reg [5:0]  scnt;
     reg        win_end;                    // 1-cycle: sums are complete
 
-    wire signed [20:0] term = {4'd0, nxt_prod};
+    wire signed [20:0] term = {5'd0, nxt_prod};
 
     always @(posedge clk or negedge rst_n)
         if (!rst_n) begin
