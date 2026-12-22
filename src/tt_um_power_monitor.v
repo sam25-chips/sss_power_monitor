@@ -68,13 +68,17 @@ module tt_um_power_monitor (
                      (ui_in[5:4] == 2'd1) ? ms_i :
                      (ui_in[5:4] == 2'd2) ? p_mean : heat[23:8];
 
+    // The shift register is loaded at every chip-select falling edge;
+    // it does not need a reset. Keep only the frame counter on reset.
+    always @(posedge clk)
+        if (cs_fall)       sr <= {rd, 8'h00};
+        else if (sck_rise) sr <= {sr[22:0], mosi_s[1]};
+
     always @(posedge clk or negedge rst_n)
-        if (!rst_n)        begin sr <= 0; nbits <= 0; end
-        else if (cs_fall)  begin sr <= {rd, 8'h00}; nbits <= 0; end
-        else if (sck_rise) begin
-            sr <= {sr[22:0], mosi_s[1]};
-            if (nbits != 5'd31) nbits <= nbits + 1'b1;
-        end
+        if (!rst_n)        nbits <= 0;
+        else if (cs_fall)  nbits <= 0;
+        else if (sck_rise && nbits != 5'd31)
+                           nbits <= nbits + 1'b1;
 
     wire        frame_ok = cs_rise & (nbits == 5'd24);   // bad lengths ignored
     wire [7:0]  cmd      = sr[23:16];
@@ -122,29 +126,34 @@ module tt_um_power_monitor (
     wire [15:0] nxt_prod = {psum, prod[7:1]};
     wire       op_done = busy & (bitn == 3'd7);
 
+    // Only busy needs reset. The datapath registers are always initialized
+    // by new_sample before busy can enable the multiplier.
     always @(posedge clk or negedge rst_n)
-        if (!rst_n) begin
-            va <= 0; ia <= 0; p_neg <= 0; op <= 0; busy <= 0; bitn <= 0; prod <= 0;
-        end else if (new_sample) begin
+        if (!rst_n) busy <= 1'b0;
+        else if (new_sample) busy <= 1'b1;
+        else if (op_done && op == 2'd2) busy <= 1'b0;
+
+    always @(posedge clk) begin
+        if (new_sample) begin
             va <= v_mag; ia <= i_mag; p_neg <= data[15] ^ data[7];
-            op <= 0; bitn <= 0; busy <= 1'b1; prod <= {8'd0, v_mag};
+            op <= 0; bitn <= 0; prod <= {8'd0, v_mag};
         end else if (busy) begin
             bitn <= bitn + 1'b1;
             prod <= nxt_prod;
             if (op_done) begin
                 op <= op + 1'b1;
-                if (op == 2'd2) busy <= 1'b0;
-                else            prod <= {8'd0, ia};   // multiplier for op 1, 2
+                if (op != 2'd2) prod <= {8'd0, ia};   // multiplier for op 1, 2
             end
         end
+    end
 
     //---------------- accumulators (21 bits; signed range includes -128*128*64) ------------------
     reg [20:0] acc_v2, acc_i2;
-    reg signed [20:0] acc_p;
+    reg signed [21:0] acc_p;
     reg [5:0]  scnt;
     reg        win_end;                    // 1-cycle: sums are complete
 
-    wire signed [20:0] term = {5'd0, nxt_prod};
+    wire signed [21:0] term = {6'd0, nxt_prod};
 
     always @(posedge clk or negedge rst_n)
         if (!rst_n) begin
@@ -169,7 +178,7 @@ module tt_um_power_monitor (
     //---------------- window results and protection ---------------------------
     wire [15:0] w_v = {1'b0, acc_v2[20:6]};
     wire [15:0] w_i = {1'b0, acc_i2[20:6]};
-    wire signed [15:0] w_p = {{1{acc_p[20]}}, acc_p[20:6]};
+    wire signed [15:0] w_p = acc_p[21:6];
     wire [15:0] p_abs = w_p[15] ? (~w_p + 16'd1) : w_p;
 
     wire [3:0] viol = {p_abs > op_lim, w_i > oc2, w_v < uv2, w_v > ov2};
