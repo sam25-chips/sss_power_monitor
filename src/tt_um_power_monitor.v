@@ -204,10 +204,10 @@ module tt_um_power_monitor (
 
     wire [23:0] cmp_lhs =
         peak_pending ? {16'd0, peak_value} :
-        (eval_step == 3'd0) ? {9'd0, w_v} :
+        (eval_step == 3'd0) ? {8'd0, w_v} :
         (eval_step == 3'd1) ? {9'd0, w_v} :
-        (eval_step == 3'd2) ? {9'd0, w_i} :
-        (eval_step == 3'd3) ? {9'd0, p_abs} : heat;
+        (eval_step == 3'd2) ? {8'd0, w_i} :
+        (eval_step == 3'd3) ? {8'd0, p_abs} : heat;
     wire [23:0] cmp_rhs =
         peak_pending ? {16'd0, peak_lim} :
         (eval_step == 3'd0) ? {8'd0, ov2} :
