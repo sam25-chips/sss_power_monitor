@@ -188,14 +188,37 @@ module tt_um_power_monitor (
     wire signed [15:0] w_p = acc_p[21:6];
     wire [15:0] p_abs = w_p[15] ? (~w_p + 16'd1) : w_p;
 
-    wire [3:0] viol = {p_abs > op_lim, w_i > oc2, w_v < uv2, w_v > ov2};
-
     reg [3:0] dbc [0:3];                   // consecutive-violation counters
     reg [4:0] flags;
     reg       trip_th, beat;
     integer k;
 
-    wire        peak_hit = new_sample & (i_mag > peak_lim);    // fast path
+    // Reuse one wide comparator for all five protection decisions and the
+    // per-sample peak check. These events are naturally separated in time:
+    // peak is checked just after a sample; window checks run after win_end.
+    reg       peak_pending;
+    reg [7:0] peak_value;
+    reg       eval_active;
+    reg [2:0] eval_step;                   // OV, UV, OC, OP, thermal
+    reg       thermal_check_pending;
+
+    wire [23:0] cmp_lhs =
+        peak_pending ? {16'd0, peak_value} :
+        (eval_step == 3'd0) ? {9'd0, w_v} :
+        (eval_step == 3'd1) ? {9'd0, w_v} :
+        (eval_step == 3'd2) ? {9'd0, w_i} :
+        (eval_step == 3'd3) ? {9'd0, p_abs} : heat;
+    wire [23:0] cmp_rhs =
+        peak_pending ? {16'd0, peak_lim} :
+        (eval_step == 3'd0) ? {8'd0, ov2} :
+        (eval_step == 3'd1) ? {8'd0, uv2} :
+        (eval_step == 3'd2) ? {8'd0, oc2} :
+        (eval_step == 3'd3) ? {8'd0, op_lim} : {heat_lim, 8'd0};
+    wire cmp_less = !peak_pending && (eval_step == 3'd1);
+    wire cmp_ge   = !peak_pending && (eval_step == 3'd4);
+    wire cmp_bad  = cmp_less ? (cmp_lhs < cmp_rhs) :
+                    cmp_ge   ? (cmp_lhs >= cmp_rhs) :
+                               (cmp_lhs > cmp_rhs);
 
     // Share one 24-bit add/subtract datapath between thermal heating and
     // cooling. The overload delta is deliberately kept at 16 bits.
@@ -210,6 +233,8 @@ module tt_um_power_monitor (
         if (!rst_n) begin
             ms_v <= 0; ms_i <= 0; p_mean <= 0; beat <= 0;
             flags <= 0; heat <= 0; trip_th <= 0;
+            peak_pending <= 0; peak_value <= 0;
+            eval_active <= 0; eval_step <= 0; thermal_check_pending <= 0;
             for (k = 0; k < 4; k = k + 1) dbc[k] <= 0;
         end else begin
             if (win_end) begin
@@ -217,28 +242,49 @@ module tt_um_power_monitor (
             end
             if (clear) begin
                 flags <= 0; heat <= 0; trip_th <= 0;
+                peak_pending <= 0; eval_active <= 0;
+                thermal_check_pending <= 0;
                 for (k = 0; k < 4; k = k + 1) dbc[k] <= 0;
             end else begin
-                if (peak_hit) flags[4] <= 1'b1;
+                // Peak-current check uses the same comparator one cycle later.
+                if (new_sample) begin
+                    peak_pending <= 1'b1;
+                    peak_value <= i_mag;
+                end else if (peak_pending) begin
+                    if (cmp_bad) flags[4] <= 1'b1;
+                    peak_pending <= 1'b0;
+                end
+
+                // Four electrical protections and the thermal threshold are
+                // evaluated serially over five clocks using the shared comparator.
                 if (win_end) begin
-                    for (k = 0; k < 4; k = k + 1) begin
-                        if (!viol[k])
-                            dbc[k] <= 0;
-                        else begin
-                            if ({1'b0, dbc[k]} + 5'd1 >= {1'b0, trip_win})
-                                flags[k] <= 1'b1;
-                            if (dbc[k] != 4'hF) dbc[k] <= dbc[k] + 1'b1;
-                        end
-                    end
+                    eval_active <= 1'b1;
+                    eval_step <= 0;
+                    thermal_check_pending <= heat_rise;
                     // inverse-time thermal element
                     if (!trip_th) begin
-                        if (heat_rise) begin
+                        if (heat_rise)
                             heat <= heat_next[24] ? 24'hFFFFFF : heat_next[23:0];
-                            if (heat_lim != 16'hFFFF &&
-                                heat_next >= {1'b0, heat_lim, 8'h00})
-                                trip_th <= 1'b1;
-                        end else
+                        else
                             heat <= heat_next[23:0];
+                    end
+                end else if (eval_active) begin
+                    if (eval_step < 3'd4) begin
+                        if (!cmp_bad)
+                            dbc[eval_step] <= 0;
+                        else begin
+                            if ({1'b0, dbc[eval_step]} + 5'd1 >= {1'b0, trip_win})
+                                flags[eval_step] <= 1'b1;
+                            if (dbc[eval_step] != 4'hF)
+                                dbc[eval_step] <= dbc[eval_step] + 1'b1;
+                        end
+                        eval_step <= eval_step + 1'b1;
+                    end else begin
+                        if (!trip_th && thermal_check_pending &&
+                            heat_lim != 16'hFFFF && cmp_bad)
+                            trip_th <= 1'b1;
+                        eval_active <= 1'b0;
+                        thermal_check_pending <= 1'b0;
                     end
                 end
             end
