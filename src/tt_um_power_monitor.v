@@ -201,13 +201,16 @@ module tt_um_power_monitor (
     reg       eval_active;
     reg [2:0] eval_step;                   // OV, UV, OC, OP, thermal
     reg       thermal_check_pending;
+    // Window accumulators are cleared on win_end; snapshot their completed
+    // values before serially evaluating the four electrical protections.
+    reg [15:0] eval_v, eval_i, eval_p;
 
     wire [23:0] cmp_lhs =
         peak_pending ? {16'd0, peak_value} :
-        (eval_step == 3'd0) ? {8'd0, w_v} :
-        (eval_step == 3'd1) ? {9'd0, w_v} :
-        (eval_step == 3'd2) ? {8'd0, w_i} :
-        (eval_step == 3'd3) ? {8'd0, p_abs} : heat;
+        (eval_step == 3'd0) ? {8'd0, eval_v} :
+        (eval_step == 3'd1) ? {8'd0, eval_v} :
+        (eval_step == 3'd2) ? {8'd0, eval_i} :
+        (eval_step == 3'd3) ? {8'd0, eval_p} : heat;
     wire [23:0] cmp_rhs =
         peak_pending ? {16'd0, peak_lim} :
         (eval_step == 3'd0) ? {8'd0, ov2} :
@@ -235,6 +238,7 @@ module tt_um_power_monitor (
             flags <= 0; heat <= 0; trip_th <= 0;
             peak_pending <= 0; peak_value <= 0;
             eval_active <= 0; eval_step <= 0; thermal_check_pending <= 0;
+            eval_v <= 0; eval_i <= 0; eval_p <= 0;
             for (k = 0; k < 4; k = k + 1) dbc[k] <= 0;
         end else begin
             if (win_end) begin
@@ -260,6 +264,9 @@ module tt_um_power_monitor (
                 if (win_end) begin
                     eval_active <= 1'b1;
                     eval_step <= 0;
+                    eval_v <= w_v;
+                    eval_i <= w_i;
+                    eval_p <= p_abs;
                     thermal_check_pending <= heat_rise;
                     // inverse-time thermal element
                     if (!trip_th) begin
