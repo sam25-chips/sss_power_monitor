@@ -1,4 +1,4 @@
-# Cocotb regression for the reduced 1x1 RMS protection core.
+# Cocotb regression for the compact 1x1 RMS protection core.
 import math
 
 import cocotb
@@ -23,38 +23,29 @@ class Chip:
         await ClockCycles(self.dut.clk, cycles)
         await FallingEdge(self.dut.clk)
 
-    async def frame(self, cmd, data, post_wait=40):
+    async def frame(self, cmd, data, post_wait=4):
         word = (cmd << 16) | (data & 0xFFFF)
-        rx = 0
         self.pin(CS_N, 0)
         await self.wait(6)
         for b in range(23, -1, -1):
             self.pin(MOSI, (word >> b) & 1)
             await self.wait(4)
-            rx = (rx << 1) | (int(self.dut.uio_out.value) & 1)
             self.pin(SCK, 1)
             await self.wait(4)
             self.pin(SCK, 0)
         await self.wait(6)
         self.pin(CS_N, 1)
         await self.wait(post_wait)
-        return rx >> 8
 
-    async def read(self, sel):
-        self.pins = (self.pins & ~0x30) | (sel << 4)
-        self.dut.ui_in.value = self.pins
-        await self.wait(6)
-        return await self.frame(0x00, 0)
-
-    async def windows(self, count, amp_v, amp_i, post_wait=4):
-        # One complete sine period is sampled in each 16-sample window.
+    async def windows(self, count, amp_v, amp_i):
+        # One full sine period per 16-sample RMS window.
         for _ in range(count * 16):
             v = int(amp_v * math.sin(2 * math.pi * self.n / 16))
             i = int(amp_i * math.sin(2 * math.pi * self.n / 16))
-            await self.frame(0x01, ((v & 0xFF) << 8) | (i & 0xFF), post_wait)
-            if self.n < 3 or self.n == 15:
-                self.dut._log.info(f"sample={self.n} v={v} v_abs={int(self.dut.v_abs.value)} v_sq={int(self.dut.v_square.value)} acc_v={int(self.dut.acc_v.value)} count={int(self.dut.sample_count.value)} state={int(self.dut.state.value)}")
+            await self.frame(0x01, ((v & 0xFF) << 8) | (i & 0xFF))
             self.n += 1
+        # Allow the final sample's multiply/accumulate and trip checks to finish.
+        await self.wait(40)
 
     async def clear(self):
         self.pin(CLEAR, 1)
@@ -72,7 +63,7 @@ async def load_limits(chip, pairs):
 
 
 @cocotb.test()
-async def test_reduced_rms_protections(dut):
+async def test_compact_rms_protections(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
     chip = Chip(dut)
 
@@ -83,16 +74,12 @@ async def test_reduced_rms_protections(dut):
     await chip.wait(10)
     dut.rst_n.value = 1
     await chip.wait(5)
-    assert int(dut.uio_oe.value) == 0x01
+    assert int(dut.uio_oe.value) == 0
 
     await load_limits(chip, [(0x02, 3433), (0x03, 1526), (0x04, 3000)])
 
-    dut._log.info("nominal RMS readback")
+    dut._log.info("nominal RMS window")
     await chip.windows(1, 78, 39)
-    ms_v, ms_i = await chip.read(0), await chip.read(1)
-    dut._log.info(f"mean_v2={ms_v} mean_i2={ms_i} v_abs={int(dut.v_abs.value)} i_abs={int(dut.i_abs.value)} v_square={int(dut.v_square.value)} acc_v={int(dut.acc_v.value)} mul_work={int(dut.mul_work.value)}")
-    assert 2900 < ms_v < 3100
-    assert 700 < ms_i < 790
     assert chip.flag(ANY) == 0
 
     dut._log.info("under-voltage protection")
@@ -109,7 +96,7 @@ async def test_reduced_rms_protections(dut):
     await chip.clear()
 
     dut._log.info("over-current protection")
-    await load_limits(chip, [(0x02, 0xFFFF), (0x03, 0), (0x04, 3000)])
+    await load_limits(chip, [(0x02, 0x7FFF), (0x03, 0), (0x04, 3000)])
     await chip.windows(1, 78, 80)
     assert chip.flag(OC)
     assert chip.flag(OV) == 0 and chip.flag(UV) == 0
