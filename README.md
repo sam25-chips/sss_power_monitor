@@ -1,12 +1,12 @@
 # Compact RMS Power Monitor — Tiny Tapeout 1×1
 
-[![RTL tests](https://github.com/sam25-chips/sss_power_monitor/actions/workflows/test.yaml/badge.svg?branch=experimental%2F1x1-serial-core)](https://github.com/sam25-chips/sss_power_monitor/actions/workflows/test.yaml)
-[![GDS build](https://github.com/sam25-chips/sss_power_monitor/actions/workflows/gds.yaml/badge.svg?branch=experimental%2F1x1-serial-core)](https://github.com/sam25-chips/sss_power_monitor/actions/workflows/gds.yaml)
-[![Documentation](https://github.com/sam25-chips/sss_power_monitor/actions/workflows/docs.yaml/badge.svg?branch=experimental%2F1x1-serial-core)](https://github.com/sam25-chips/sss_power_monitor/actions/workflows/docs.yaml)
+[![RTL tests](https://github.com/sam25-chips/sss_power_monitor/actions/workflows/test.yaml/badge.svg?branch=main)](https://github.com/sam25-chips/sss_power_monitor/actions/workflows/test.yaml)
+[![GDS build](https://github.com/sam25-chips/sss_power_monitor/actions/workflows/gds.yaml/badge.svg?branch=main)](https://github.com/sam25-chips/sss_power_monitor/actions/workflows/gds.yaml)
+[![Documentation](https://github.com/sam25-chips/sss_power_monitor/actions/workflows/docs.yaml/badge.svg?branch=main)](https://github.com/sam25-chips/sss_power_monitor/actions/workflows/docs.yaml)
 
 A compact, SPI-programmed digital protection block for signed 8-bit voltage and current samples. The 1×1 implementation calculates voltage and current mean-square values over non-overlapping 16-sample windows and latches over-voltage, under-voltage, and over-current trips.
 
-> **Implementation scope:** This 1×1 area-optimized branch intentionally contains a reduced feature set. It does not implement real-power measurement, peak-current protection, thermal/inverse-time protection, programmable debounce, or measurement readback. The original 2×2 implementation is preserved on `main`.
+> **Implementation scope:** The 1×1 tapeout implementation intentionally has a reduced feature set. It does not implement real-power measurement, peak-current protection, thermal/inverse-time protection, programmable debounce, or measurement readback. The original 2×2 baseline is preserved on [`baseline/2x2`](https://github.com/sam25-chips/sss_power_monitor/tree/baseline/2x2).
 
 ## Features
 
@@ -50,7 +50,7 @@ Equality does not trigger a fault. Each trip remains asserted until `fault_clear
 | `ui[0]` | Input | SPI serial clock (`sck`) |
 | `ui[1]` | Input | SPI chip select, active low (`cs_n`) |
 | `ui[2]` | Input | SPI data input (`mosi`) |
-| `ui[3]` | Input | Synchronous-to-core fault clear (internally synchronized) |
+| `ui[3]` | Input | Fault clear (internally synchronized) |
 | `ui[7:4]` | Input | Unused |
 | `uo[0]` | Output | Latched over-voltage trip |
 | `uo[1]` | Output | Latched under-voltage trip |
@@ -111,18 +111,15 @@ All trip flags reset low. Program thresholds before relying on protection output
 - `uo[7]` toggles once when the 16th sample is accumulated.
 - A sample frame is acted on only when the controller is idle. The SPI master should send sample frames at a rate that allows the preceding sample to finish; the provided regression test uses a substantial inter-frame gap.
 
-## Fault clearing
-
-Drive `ui[3]` high long enough to pass through the input synchronizer to clear all three sticky trip flags. This input clears the trip flags only; it does not serve as a reset for the SPI interface or measurement controller. A low pulse that is too short to be sampled may not be detected.
-
 ## Verification and physical implementation
 
-The repository CI runs:
-- Cocotb RTL regression for nominal operation and each retained protection function.
-- Tiny Tapeout documentation generation.
-- The ASIC hardening/GDS workflow for the configured 1×1 tile.
+The detailed, report-derived physical results are maintained in [`docs/verification.md`](docs/verification.md). That report distinguishes post-route timing from intermediate timing, and reports die area, core area, standard-cell utilization, routing DRC, antenna checks, Magic DRC, and Tiny Tapeout precheck separately.
 
-See the [latest branch workflow runs](https://github.com/sam25-chips/sss_power_monitor/actions?query=branch%3Aexperimental%2F1x1-serial-core) for the exact commit and status. Do not treat an RTL pass alone as proof of physical fit; the GDS workflow must also complete successfully.
+- [RTL regression workflow](https://github.com/sam25-chips/sss_power_monitor/actions/workflows/test.yaml?query=branch%3Amain)
+- [GDS / physical implementation workflow](https://github.com/sam25-chips/sss_power_monitor/actions/workflows/gds.yaml?query=branch%3Amain)
+- [Documentation workflow](https://github.com/sam25-chips/sss_power_monitor/actions/workflows/docs.yaml?query=branch%3Amain)
+
+A successful RTL test alone is not proof of physical fit. Use the GDS workflow and its uploaded reports for the exact commit being evaluated.
 
 ## Limitations and intended use
 
@@ -133,6 +130,7 @@ This block is a digital sample-processing and thresholding core, not a complete 
 - `src/tt_um_power_monitor.v` — synthesizable RTL.
 - `test/test.py` — Cocotb functional regression.
 - `docs/info.md` — Tiny Tapeout project datasheet content.
+- `docs/verification.md` — measured RTL/physical verification summary and report provenance.
 - `info.yaml` — project metadata, tile size, and pin labels.
 
 ## Build and test
@@ -144,9 +142,10 @@ cd test
 make -B
 ```
 
-See [test/README.md](test/README.md) for simulator setup and gate-level test instructions.
+See [`test/README.md`](test/README.md) for simulator setup and gate-level test instructions.
 
 ## Branches
 
-- `experimental/1x1-serial-core` — reduced-feature 1×1 implementation.
-- `main` — preserved 2×2 baseline.
+- `main` — active 1×1 tapeout implementation.
+- [`baseline/2x2`](https://github.com/sam25-chips/sss_power_monitor/tree/baseline/2x2) — preserved original 2×2 implementation.
+- [`experimental/1x1-serial-core`](https://github.com/sam25-chips/sss_power_monitor/tree/experimental/1x1-serial-core) — development branch from which the 1×1 implementation was promoted.
