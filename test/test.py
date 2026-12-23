@@ -88,7 +88,7 @@ async def test_reduced_rms_protections(dut):
     dut._log.info("nominal RMS readback")
     await chip.windows(1, 78, 39)
     ms_v, ms_i = await chip.read(0), await chip.read(1)
-    dut._log.info(f"mean_v2={ms_v} mean_i2={ms_i}")
+    dut._log.info(f"mean_v2={ms_v} mean_i2={ms_i} v_abs={int(dut.v_abs.value)} i_abs={int(dut.i_abs.value)} v_square={int(dut.v_square.value)} acc_v={int(dut.acc_v.value)} mul_work={int(dut.mul_work.value)}")
     assert 2900 < ms_v < 3100
     assert 700 < ms_i < 790
     assert chip.flag(ANY) == 0
