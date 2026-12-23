@@ -52,6 +52,8 @@ class Chip:
             v = int(amp_v * math.sin(2 * math.pi * self.n / 16))
             i = int(amp_i * math.sin(2 * math.pi * self.n / 16))
             await self.frame(0x01, ((v & 0xFF) << 8) | (i & 0xFF), post_wait)
+            if self.n < 3 or self.n == 15:
+                self.dut._log.info(f"sample={self.n} v={v} v_abs={int(self.dut.v_abs.value)} v_sq={int(self.dut.v_square.value)} acc_v={int(self.dut.acc_v.value)} count={int(self.dut.sample_count.value)} state={int(self.dut.state.value)}")
             self.n += 1
 
     async def clear(self):
