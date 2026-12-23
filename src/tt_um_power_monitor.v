@@ -98,7 +98,6 @@ module tt_um_power_monitor (
             sr <= {rd, 8'h00};
         else if (sck_rise)
             sr <= {sr[22:0], mosi_s[1]};
-
     end
 
     always @(posedge clk or negedge rst_n) begin
@@ -146,16 +145,14 @@ module tt_um_power_monitor (
     end
 
     //---------------- shared sample and multiplier registers -----------------
+    reg [7:0] sample_v, sample_i;
+    reg [7:0] va, ia;
     reg       p_neg;
     reg [1:0] op;                  // 0: V*V, 1: I*I, 2: V*I
     reg [2:0] bitn;
     reg [15:0] prod;
 
-    // Capture each accepted sample independently of the SPI shift register.
-    // Convert the raw signed bytes to magnitudes in place, then reuse them
-    // throughout the three multiply operations.
-    reg [7:0] sample_v, sample_i;
-    wire [7:0] mcand = (op == 2'd1) ? sample_i : sample_v;
+    wire [7:0] mcand = (op == 2'd1) ? ia : va;
     wire [8:0] mul_sum = alu_ext[8:0];
     wire [15:0] nxt_prod = {mul_sum, prod[7:1]};
 
@@ -220,7 +217,7 @@ module tt_um_power_monitor (
             end
 
             ST_PEAK: begin
-                alu_a   = {16'd0, sample_i};
+                alu_a   = {16'd0, ia};
                 alu_b   = {16'd0, peak_lim};
                 alu_sub = 1'b1;
                 alu_cin = 1'b1;
@@ -232,7 +229,7 @@ module tt_um_power_monitor (
             end
 
             ST_ACC: begin
-                alu_a   = (op == 2'd2) ? {{2{acc_p[21]}}, acc_p} : {2'd0, acc_base};
+                alu_a   = {2'd0, acc_base};
                 alu_b   = {8'd0, prod};
                 alu_sub = (op == 2'd2) && p_neg;
                 alu_cin = alu_sub;
@@ -420,20 +417,22 @@ module tt_um_power_monitor (
             sample_i <= data[7:0];
             p_neg    <= data[15] ^ data[7];
         end
+
         if (state == ST_ABS_V)
-            sample_v <= alu_y[7:0];
+            va <= alu_y[7:0];
+
         if (state == ST_ABS_I)
-            sample_i <= alu_y[7:0];
+            ia <= alu_y[7:0];
 
         if (state == ST_PEAK)
-            prod <= {8'd0, sample_v};
+            prod <= {8'd0, va};
 
         if (state == ST_MUL)
             prod <= nxt_prod;
 
         if (state == ST_ACC) begin
             if (op == 2'd0 || op == 2'd1)
-                prod <= {8'd0, sample_i};
+                prod <= {8'd0, ia};
         end
 
         if (state == ST_HEAT_DELTA)

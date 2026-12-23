@@ -23,7 +23,7 @@ class Chip:
         await ClockCycles(self.dut.clk, cycles)
         await FallingEdge(self.dut.clk)
 
-    async def frame(self, cmd, data):
+    async def frame(self, cmd, data, post_wait=40):
         word = (cmd << 16) | (data & 0xFFFF)
         rx = 0
         self.pin(CS_N, 0)
@@ -37,7 +37,7 @@ class Chip:
             self.pin(SCK, 0)
         await self.wait(6)
         self.pin(CS_N, 1)
-        await self.wait(40)
+        await self.wait(post_wait)
         return rx >> 8
 
     async def read(self, sel):
@@ -46,11 +46,11 @@ class Chip:
         await self.wait(6)
         return await self.frame(0x00, 0)
 
-    async def windows(self, count, amp_v, amp_i, lag=6):
+    async def windows(self, count, amp_v, amp_i, lag=6, post_wait=40):
         for _ in range(count * 64):
             v = int(amp_v * math.sin(2 * math.pi * self.n / 64))
             i = int(amp_i * math.sin(2 * math.pi * (self.n - lag) / 64))
-            await self.frame(0x01, ((v & 0xFF) << 8) | (i & 0xFF))
+            await self.frame(0x01, ((v & 0xFF) << 8) | (i & 0xFF), post_wait=post_wait)
             self.n += 1
 
     async def clear(self):
@@ -88,7 +88,11 @@ async def test_power_monitor_all_protections(dut):
     ])
 
     dut._log.info("nominal load")
-    await chip.windows(2, 78, 39)
+    # Exercise the minimum permitted CS-high gap between successive frames.
+    # The sample datapath must not depend on the SPI shift register after
+    # accepting a frame.
+    await chip.windows(1, 78, 39, post_wait=4)
+    await chip.windows(1, 78, 39)
     ms_v, ms_i, power = [await chip.read(s) for s in (0, 1, 2)]
     dut._log.info(f"ms_v={ms_v} ms_i={ms_i} p={power}")
     assert 2900 < ms_v < 3100
@@ -137,5 +141,7 @@ async def test_power_monitor_all_protections(dut):
         (0x06, 0xFF), (0x07, 2), (0x08, 0xFFFF), (0x09, 0xFFFF)
     ])
     await chip.windows(2, 100, 100, lag=40)
+    negative_power = await chip.read(2)
+    assert negative_power & 0x8000, f"expected signed negative power, got 0x{negative_power:04x}"
     assert chip.flag(OP)
     assert chip.flag(OV) == 0 and chip.flag(OC) == 0
