@@ -85,13 +85,12 @@ module tt_um_power_monitor (
     reg [23:0] heat;
 
     reg out_valid;
-    reg heat_valid;
 
     wire [15:0] rd =
         (ui_in[5:4] == 2'd0) ? (out_valid ? ms_v : 16'd0) :
         (ui_in[5:4] == 2'd1) ? (out_valid ? ms_i : 16'd0) :
         (ui_in[5:4] == 2'd2) ? (out_valid ? p_mean : 16'd0) :
-                              (heat_valid ? heat[23:8] : 16'd0);
+                              heat[23:8];
 
     always @(posedge clk) begin
         if (cs_fall)
@@ -188,13 +187,12 @@ module tt_um_power_monitor (
     // For A-B, carry-out means A >= B. Equality distinguishes > from >=.
     // Reuse the subtract result for equality instead of building a second
     // 24-bit equality comparator in parallel with the shared ALU.
-    wire cmp_equal = (alu_y == 24'd0);
+    wire cmp_equal = !(|alu_y);
     wire cmp_bad = cmp_less ? !alu_ext[24] :
                    cmp_ge   ?  alu_ext[24] :
                                (alu_ext[24] && !cmp_equal);
 
-    wire [23:0] heat_eff = heat_valid ? heat : 24'd0;
-    wire [23:0] heat_cool_term = heat_eff >> COOL_SHIFT;
+    wire [23:0] heat_cool_term = heat >> COOL_SHIFT;
 
     always @* begin
         alu_a   = 24'd0;
@@ -281,7 +279,7 @@ module tt_um_power_monitor (
             end
 
             ST_HEAT_ADD: begin
-                alu_a = heat_eff;
+                alu_a = heat;
                 alu_b = {8'd0, prod};
             end
 
@@ -294,7 +292,7 @@ module tt_um_power_monitor (
             end
 
             ST_HEAT_COOL: begin
-                alu_a   = heat_eff;
+                alu_a   = heat;
                 alu_b   = heat_cool_term;
                 alu_sub = 1'b1;
                 alu_cin = 1'b1;
@@ -319,13 +317,11 @@ module tt_um_power_monitor (
             scnt      <= 6'd0;
             op        <= 2'd0;
             bitn      <= 3'd0;
-            acc_valid <= 1'b0;
             out_valid <= 1'b0;
             beat      <= 1'b0;
         end else begin
             if ((state == ST_IDLE) && new_sample) begin
                 state     <= ST_ABS_V;
-                acc_valid <= 1'b1;
             end else if (clear && eval_state) begin
                 state <= ST_IDLE;
             end else begin
@@ -382,7 +378,7 @@ module tt_um_power_monitor (
                     ST_PICKUP: begin
                         if (!trip_th && cmp_bad)
                             state <= ST_HEAT_DELTA;
-                        else if (!trip_th && heat_valid)
+                        else if (!trip_th && (|heat))
                             state <= ST_HEAT_COOL;
                         else
                             state <= ST_IDLE;
@@ -442,9 +438,9 @@ module tt_um_power_monitor (
 
     //---------------- accumulator datapath -----------------------------------
     wire acc_clear_now =
-        ((state == ST_IDLE) && new_sample && !acc_valid) ||
+        ((state == ST_IDLE) && new_sample && (scnt == 6'd0)) ||
         (clear && eval_state) ||
-        (state == ST_PICKUP && (trip_th || (!cmp_bad && !heat_valid))) ||
+        (state == ST_PICKUP && (trip_th || (!cmp_bad && !(|heat)))) ||
         (state == ST_HEAT_ADD && (heat_lim == 16'hFFFF)) ||
         (state == ST_HEAT_CMP) ||
         (state == ST_HEAT_COOL);
@@ -474,22 +470,17 @@ module tt_um_power_monitor (
     end
 
     //---------------- thermal datapath ---------------------------------------
-    always @(posedge clk) begin
-        if (!clear) begin
-            if (state == ST_HEAT_ADD)
-                heat <= alu_ext[24] ? 24'hFFFFFF : alu_y;
-            else if (state == ST_HEAT_COOL)
-                heat <= alu_y;
-        end
-    end
-
+    // Reset the thermal accumulator itself. This removes the 24-bit
+    // heat_valid gating mux from every thermal arithmetic/readback path.
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n)
-            heat_valid <= 1'b0;
+            heat <= 24'd0;
         else if (clear)
-            heat_valid <= 1'b0;
-        else if (state == ST_HEAT_ADD || state == ST_HEAT_COOL)
-            heat_valid <= 1'b1;
+            heat <= 24'd0;
+        else if (state == ST_HEAT_ADD)
+            heat <= alu_ext[24] ? 24'hFFFFFF : alu_y;
+        else if (state == ST_HEAT_COOL)
+            heat <= alu_y;
     end
 
     //---------------- shared debounce arithmetic -----------------------------
