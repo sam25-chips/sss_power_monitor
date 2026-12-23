@@ -148,33 +148,32 @@ module tt_um_power_monitor (
     // The sole wide arithmetic resource is a byte adder. ser_a rotates the
     // partial result so three byte cycles leave the 24-bit result in place.
     reg [23:0] ser_a;
-    reg [15:0] ser_b;
     reg ser_sub, ser_carry;
     reg [1:0] byte_count;
-    wire [7:0] ser_b_byte = ser_b[7:0] ^ {8{ser_sub}};
+    wire [7:0] ser_b_byte = mul_work[7:0] ^ {8{ser_sub}};
     wire [8:0] ser_sum = {1'b0, ser_a[7:0]} + {1'b0, ser_b_byte} + ser_carry;
     wire [23:0] ser_final = {ser_sum[7:0], ser_a[23:8]};
 
     // Shared unsigned compare: subtract once, then decode borrow/equality.
-    reg [23:0] cmp_a, cmp_b;
-    wire [24:0] cmp_diff = {1'b0, cmp_a} - {1'b0, cmp_b};
-    wire cmp_lt = cmp_diff[24];
-    wire cmp_eq = !(|cmp_diff[23:0]);
-    wire cmp_gt = !cmp_diff[24] && !cmp_eq;
-    wire cmp_ge = !cmp_diff[24];
-    wire [15:0] p_abs = p_mean[15] ? (~p_mean + 16'd1) : p_mean;
+    reg [15:0] cmp_a, cmp_b;
+    wire [16:0] cmp_diff = {1'b0, cmp_a} - {1'b0, cmp_b};
+    wire cmp_lt = cmp_diff[16];
+    wire cmp_eq = !(|cmp_diff[15:0]);
+    wire cmp_gt = !cmp_diff[16] && !cmp_eq;
+    wire cmp_ge = !cmp_diff[16];
+    wire op_bad = p_mean[15] ? cmp_ge : cmp_gt;
 
     // Select operands for the shared comparator.
     always @* begin
-        cmp_a = 24'd0;
-        cmp_b = 24'd0;
+        cmp_a = 16'd0;
+        cmp_b = 16'd0;
         case (state)
-            ST_OV: begin cmp_a = {8'd0, ms_v}; cmp_b = {8'd0, ov2}; end
-            ST_UV: begin cmp_a = {8'd0, ms_v}; cmp_b = {8'd0, uv2}; end
-            ST_OC: begin cmp_a = {8'd0, ms_i}; cmp_b = {8'd0, oc2}; end
-            ST_OP: begin cmp_a = {8'd0, p_abs}; cmp_b = {8'd0, op_lim}; end
-            ST_PICKUP: begin cmp_a = {8'd0, ms_i}; cmp_b = {8'd0, pick2}; end
-            ST_TH_CMP: begin cmp_a = heat; cmp_b = {heat_lim, 8'd0}; end
+            ST_OV: begin cmp_a = ms_v; cmp_b = ov2; end
+            ST_UV: begin cmp_a = ms_v; cmp_b = uv2; end
+            ST_OC: begin cmp_a = ms_i; cmp_b = oc2; end
+            ST_OP: begin cmp_a = p_mean[15] ? ~p_mean : p_mean; cmp_b = op_lim; end
+            ST_PICKUP: begin cmp_a = ms_i; cmp_b = pick2; end
+            ST_TH_CMP: begin cmp_a = heat[23:8]; cmp_b = heat_lim; end
             default: ;
         endcase
     end
@@ -237,7 +236,7 @@ module tt_um_power_monitor (
                     end
                 end
                 ST_OP: begin
-                    if (!cmp_gt) db_op <= 4'd0;
+                    if (!op_bad) db_op <= 4'd0;
                     else begin
                         if (db_reached) flags[3] <= 1'b1;
                         if (!(&db_op)) db_op <= db_inc[3:0];
@@ -263,7 +262,6 @@ module tt_um_power_monitor (
             v_abs <= 8'd0;
             i_abs <= 8'd0;
             ser_a <= 24'd0;
-            ser_b <= 16'd0;
             ser_sub <= 1'b0;
             ser_carry <= 1'b0;
             byte_count <= 2'd0;
@@ -313,7 +311,6 @@ module tt_um_power_monitor (
                         ser_a <= {3'd0, acc_i2};
                     else
                         ser_a <= {{2{acc_p[21]}}, acc_p};
-                    ser_b <= mul_work;
                     ser_sub <= (mul_op == 2'd2) && p_negative;
                     ser_carry <= (mul_op == 2'd2) && p_negative;
                     byte_count <= 2'd0;
@@ -322,7 +319,7 @@ module tt_um_power_monitor (
 
                 ST_ACC_BYTES: begin
                     ser_a <= ser_final;
-                    ser_b <= {8'd0, ser_b[15:8]};
+                    mul_work <= {8'd0, mul_work[15:8]};
                     ser_carry <= ser_sum[8];
                     if (byte_count == 2'd2) begin
                         if (mul_op == 2'd0)
@@ -372,14 +369,14 @@ module tt_um_power_monitor (
                     if (cmp_gt) begin
                         // The shared subtract result is exactly ms_i-pick2.
                         ser_a <= heat;
-                        ser_b <= cmp_diff[15:0];
+                        mul_work <= cmp_diff[15:0];
                         ser_sub <= 1'b0;
                         ser_carry <= 1'b0;
                         byte_count <= 2'd0;
                         state <= ST_TH_ADD;
                     end else if (heat != 24'd0) begin
                         ser_a <= heat;
-                        ser_b <= (heat >> 10);
+                        mul_work <= (heat >> 10);
                         ser_sub <= 1'b1;
                         ser_carry <= 1'b1;
                         byte_count <= 2'd0;
@@ -391,7 +388,7 @@ module tt_um_power_monitor (
 
                 ST_TH_ADD: begin
                     ser_a <= ser_final;
-                    ser_b <= {8'd0, ser_b[15:8]};
+                    mul_work <= {8'd0, mul_work[15:8]};
                     ser_carry <= ser_sum[8];
                     if (byte_count == 2'd2) begin
                         if (!clear) heat <= ser_sum[8] ? 24'hFFFFFF : ser_final;
