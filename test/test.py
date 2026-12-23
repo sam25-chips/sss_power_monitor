@@ -1,24 +1,19 @@
-# Cocotb test for the Tiny Tapeout power monitor.
-# Uses only the chip pins, so it also works for the gate-level test.
+# Cocotb regression for the Tiny Tapeout power monitor.
 import math
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge
 
-# ui_in bit positions (ui_in[5:4] = readback select)
 SCK, CS_N, MOSI, CLEAR = 0, 1, 2, 3
-# uo_out bit positions
 OV, UV, OC, OP, PEAK, THERMAL, ANY = range(7)
 
 
 class Chip:
-    """Drives the serial port and keeps the sine-wave phase."""
-
     def __init__(self, dut):
         self.dut = dut
-        self.pins = 1 << CS_N          # idle: cs_n high, everything else low
-        self.n = 0                     # running sample number
+        self.pins = 1 << CS_N
+        self.n = 0
 
     def pin(self, bit, value):
         self.pins = (self.pins & ~(1 << bit)) | (value << bit)
@@ -26,10 +21,9 @@ class Chip:
 
     async def wait(self, cycles):
         await ClockCycles(self.dut.clk, cycles)
-        await FallingEdge(self.dut.clk)    # change inputs away from the active edge
+        await FallingEdge(self.dut.clk)
 
     async def frame(self, cmd, data):
-        """Send {cmd, data}; return the 16-bit word read back on MISO."""
         word = (cmd << 16) | (data & 0xFFFF)
         rx = 0
         self.pin(CS_N, 0)
@@ -43,21 +37,19 @@ class Chip:
             self.pin(SCK, 0)
         await self.wait(6)
         self.pin(CS_N, 1)
-        await self.wait(40)                # time for the three multiplications
+        await self.wait(40)
         return rx >> 8
 
     async def read(self, sel):
-        """0 = ms_v, 1 = ms_i, 2 = p_mean, 3 = heat[23:8]."""
         self.pins = (self.pins & ~0x30) | (sel << 4)
         self.dut.ui_in.value = self.pins
         await self.wait(6)
         return await self.frame(0x00, 0)
 
-    async def windows(self, count, amp_v, amp_i):
-        """64 samples per window; current lags voltage by 6 samples."""
+    async def windows(self, count, amp_v, amp_i, lag=6):
         for _ in range(count * 64):
             v = int(amp_v * math.sin(2 * math.pi * self.n / 64))
-            i = int(amp_i * math.sin(2 * math.pi * (self.n - 6) / 64))
+            i = int(amp_i * math.sin(2 * math.pi * (self.n - lag) / 64))
             await self.frame(0x01, ((v & 0xFF) << 8) | (i & 0xFF))
             self.n += 1
 
@@ -71,9 +63,14 @@ class Chip:
         return (int(self.dut.uo_out.value) >> bit) & 1
 
 
+async def load_limits(chip, pairs):
+    for cmd, value in pairs:
+        await chip.frame(cmd, value)
+
+
 @cocotb.test()
-async def test_power_monitor(dut):
-    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())   # 50 MHz
+async def test_power_monitor_all_protections(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
     chip = Chip(dut)
 
     dut.ena.value = 1
@@ -85,10 +82,10 @@ async def test_power_monitor(dut):
     await chip.wait(5)
     assert int(dut.uio_oe.value) == 0x01
 
-    # Limits (squared where the name says so). A small heat limit keeps the test short.
-    for cmd, value in [(0x02, 3433), (0x03, 1526), (0x04, 3000), (0x05, 3815),
-                       (0x06, 78), (0x07, 2), (0x08, 858), (0x09, 8)]:
-        await chip.frame(cmd, value)
+    await load_limits(chip, [
+        (0x02, 3433), (0x03, 1526), (0x04, 3000), (0x05, 3815),
+        (0x06, 78), (0x07, 2), (0x08, 858), (0x09, 8)
+    ])
 
     dut._log.info("nominal load")
     await chip.windows(2, 78, 39)
@@ -99,20 +96,46 @@ async def test_power_monitor(dut):
     assert 1200 < power < 1320
     assert chip.flag(ANY) == 0
 
-    dut._log.info("short circuit: peak path")
+    dut._log.info("peak-current protection")
     await chip.windows(1, 78, 94)
     assert chip.flag(PEAK)
-    await chip.windows(1, 78, 39)      # let a normal window pass
+    await chip.windows(1, 78, 39)
     await chip.clear()
     assert chip.flag(ANY) == 0
 
-    dut._log.info("moderate overload: thermal element")
+    dut._log.info("inverse-time thermal protection")
     await chip.windows(8, 78, 51)
     assert chip.flag(THERMAL)
     assert chip.flag(PEAK) == 0 and chip.flag(OC) == 0
-    await chip.windows(1, 78, 39)
     await chip.clear()
+    assert chip.flag(ANY) == 0
 
-    dut._log.info("voltage sag")
+    dut._log.info("under-voltage protection")
     await chip.windows(3, 47, 39)
     assert chip.flag(UV)
+    await chip.clear()
+
+    dut._log.info("over-voltage protection")
+    await chip.windows(2, 90, 39)
+    assert chip.flag(OV)
+    assert chip.flag(UV) == 0 and chip.flag(OC) == 0
+    await chip.clear()
+
+    dut._log.info("over-current protection")
+    await load_limits(chip, [
+        (0x02, 0xFFFF), (0x03, 0), (0x04, 3000), (0x05, 0xFFFF),
+        (0x06, 0xFF), (0x07, 2), (0x08, 0xFFFF), (0x09, 0xFFFF)
+    ])
+    await chip.windows(2, 78, 80)
+    assert chip.flag(OC)
+    assert chip.flag(PEAK) == 0 and chip.flag(OP) == 0
+    await chip.clear()
+
+    dut._log.info("over-power protection with negative real power")
+    await load_limits(chip, [
+        (0x02, 0xFFFF), (0x03, 0), (0x04, 0xFFFF), (0x05, 3000),
+        (0x06, 0xFF), (0x07, 2), (0x08, 0xFFFF), (0x09, 0xFFFF)
+    ])
+    await chip.windows(2, 100, 100, lag=40)
+    assert chip.flag(OP)
+    assert chip.flag(OV) == 0 and chip.flag(OC) == 0
