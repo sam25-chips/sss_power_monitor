@@ -295,7 +295,13 @@ module tt_um_power_monitor (
 
                 ST_MUL: begin
                     mul_work <= mul_shifted;
-                    if (mul_count == 3'd7) begin
+                    // When the multiplier's top bit is zero, the seventh
+                    // add/shift is followed only by a final shift. Fold that
+                    // last shift into this cycle and save one controller beat.
+                    if ((mul_count == 3'd6) && !mul_work[1]) begin
+                        product <= {1'b0, mul_shifted[15:1]};
+                        state <= ST_ACC_INIT;
+                    end else if (mul_count == 3'd7) begin
                         product <= mul_shifted;
                         state <= ST_ACC_INIT;
                     end else begin
