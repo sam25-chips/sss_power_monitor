@@ -145,8 +145,9 @@ module tt_um_power_monitor (
                          (mul_work[0] ? {1'b0, mul_mcand} : 9'd0);
     wire [15:0] mul_shifted = {mul_add[7:0], mul_work[7:1]};
 
-    // The sole wide arithmetic resource is a byte adder. ser_a rotates the
-    // partial result so three byte cycles leave the 24-bit result in place.
+    // The sole wide arithmetic resource is a byte adder. The selected
+    // accumulator itself rotates through the byte engine, avoiding a second
+    // 24-bit temporary accumulator register.
     reg ser_sub, ser_carry;
     reg [1:0] byte_count;
     wire [7:0] ser_b_byte = mul_work[7:0] ^ {8{ser_sub}};
@@ -367,7 +368,6 @@ module tt_um_power_monitor (
                         byte_count <= 2'd0;
                         state <= ST_TH_ADD;
                     end else if (heat != 24'd0) begin
-                        ser_a <= heat;
                         mul_work <= (heat >> 10);
                         ser_sub <= 1'b1;
                         ser_carry <= 1'b1;
@@ -381,8 +381,13 @@ module tt_um_power_monitor (
                 ST_TH_ADD: begin
                     mul_work <= {8'd0, mul_work[15:8]};
                     ser_carry <= ser_sum[8];
+                    if (!clear) begin
+                        if (byte_count == 2'd2)
+                            heat <= ser_sum[8] ? 24'hFFFFFF : ser_final;
+                        else
+                            heat <= ser_final;
+                    end
                     if (byte_count == 2'd2) begin
-                        if (!clear) heat <= ser_sum[8] ? 24'hFFFFFF : ser_final;
                         state <= ST_TH_CMP;
                     end else begin
                         byte_count <= byte_count + 1'b1;
@@ -392,11 +397,10 @@ module tt_um_power_monitor (
                 ST_TH_CMP: state <= ST_IDLE;
 
                 ST_COOL: begin
-                    ser_a <= ser_final;
                     mul_work <= {8'd0, mul_work[15:8]};
                     ser_carry <= ser_sum[8];
+                    if (!clear) heat <= ser_final;
                     if (byte_count == 2'd2) begin
-                        if (!clear) heat <= ser_final;
                         state <= ST_IDLE;
                     end else begin
                         byte_count <= byte_count + 1'b1;
