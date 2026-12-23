@@ -492,7 +492,17 @@ module tt_um_power_monitor (
             heat_valid <= 1'b1;
     end
 
-    //---------------- protection flags and debounce -------------------------
+    //---------------- shared debounce arithmetic -----------------------------
+    // The four protection channels retain independent history counters, but
+    // only one channel is evaluated in any cycle. Select its counter and use
+    // one incrementer/comparator instead of synthesizing four copies.
+    wire [3:0] dbc_current =
+        (state == ST_OV) ? dbc[0] :
+        (state == ST_UV) ? dbc[1] :
+        (state == ST_OC) ? dbc[2] : dbc[3];
+    wire [4:0] dbc_incremented = {1'b0, dbc_current} + 5'd1;
+    wire       dbc_reached = (dbc_incremented >= {1'b0, trip_win});
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             flags   <= 5'd0;
@@ -508,48 +518,38 @@ module tt_um_power_monitor (
             if ((state == ST_PEAK) && cmp_bad)
                 flags[4] <= 1'b1;
 
-            if (state == ST_OV) begin
-                if (!cmp_bad)
-                    dbc[0] <= 4'd0;
-                else begin
-                    if (({1'b0, dbc[0]} + 5'd1) >= {1'b0, trip_win})
-                        flags[0] <= 1'b1;
-                    if (dbc[0] != 4'hF)
-                        dbc[0] <= dbc[0] + 1'b1;
-                end
-            end
-
-            if (state == ST_UV) begin
-                if (!cmp_bad)
-                    dbc[1] <= 4'd0;
-                else begin
-                    if (({1'b0, dbc[1]} + 5'd1) >= {1'b0, trip_win})
-                        flags[1] <= 1'b1;
-                    if (dbc[1] != 4'hF)
-                        dbc[1] <= dbc[1] + 1'b1;
-                end
-            end
-
-            if (state == ST_OC) begin
-                if (!cmp_bad)
-                    dbc[2] <= 4'd0;
-                else begin
-                    if (({1'b0, dbc[2]} + 5'd1) >= {1'b0, trip_win})
-                        flags[2] <= 1'b1;
-                    if (dbc[2] != 4'hF)
-                        dbc[2] <= dbc[2] + 1'b1;
-                end
-            end
-
-            if (state == ST_OP) begin
-                if (!cmp_bad)
-                    dbc[3] <= 4'd0;
-                else begin
-                    if (({1'b0, dbc[3]} + 5'd1) >= {1'b0, trip_win})
-                        flags[3] <= 1'b1;
-                    if (dbc[3] != 4'hF)
-                        dbc[3] <= dbc[3] + 1'b1;
-                end
+            if (state == ST_OV || state == ST_UV ||
+                state == ST_OC || state == ST_OP) begin
+                case (state)
+                    ST_OV: begin
+                        if (!cmp_bad) dbc[0] <= 4'd0;
+                        else begin
+                            if (dbc_reached) flags[0] <= 1'b1;
+                            if (!(&dbc[0])) dbc[0] <= dbc_incremented[3:0];
+                        end
+                    end
+                    ST_UV: begin
+                        if (!cmp_bad) dbc[1] <= 4'd0;
+                        else begin
+                            if (dbc_reached) flags[1] <= 1'b1;
+                            if (!(&dbc[1])) dbc[1] <= dbc_incremented[3:0];
+                        end
+                    end
+                    ST_OC: begin
+                        if (!cmp_bad) dbc[2] <= 4'd0;
+                        else begin
+                            if (dbc_reached) flags[2] <= 1'b1;
+                            if (!(&dbc[2])) dbc[2] <= dbc_incremented[3:0];
+                        end
+                    end
+                    default: begin
+                        if (!cmp_bad) dbc[3] <= 4'd0;
+                        else begin
+                            if (dbc_reached) flags[3] <= 1'b1;
+                            if (!(&dbc[3])) dbc[3] <= dbc_incremented[3:0];
+                        end
+                    end
+                endcase
             end
 
             if ((state == ST_HEAT_CMP) &&
