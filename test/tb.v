@@ -9,7 +9,7 @@ module tb_tt;
 
     always #10 clk = ~clk;                          // 50 MHz
 
-    tt_um_power_monitor dut (
+    tt_um_sam25_power_monitor dut (
         .ui_in({2'b00, sel, clr, mosi, cs_n, sck}), .uo_out(uo),
         .uio_in(8'h00), .uio_out(uio_o), .uio_oe(uio_oe),
         .ena(1'b1), .clk(clk), .rst_n(rst_n));
