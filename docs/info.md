@@ -1,63 +1,104 @@
 <!---
-This file is used to generate the project datasheet.
+This file is used to generate the Tiny Tapeout project datasheet.
 -->
 
-## How it works
+## Overview
 
-A power monitor and protection controller for signed 8-bit voltage and current
-samples sent over a serial port.
+The Compact RMS Power Monitor is a small digital protection core that accepts signed 8-bit voltage and current sample pairs over SPI. It evaluates the mean-square voltage and current over consecutive, non-overlapping windows of 16 samples and provides three sticky protection outputs: over-voltage (OV), under-voltage (UV), and over-current (OC).
 
-Every 64 samples it computes the mean square voltage, mean square current and
-real power. One shift-add multiplier is shared for v*v, i*i and v*i. There is no
-square root: the voltage and current limits are loaded already squared.
+This is the reduced-feature 1×1 implementation. Real-power measurement, peak-current protection, thermal/inverse-time protection, programmable debounce, and measurement readback are not included.
 
-Faults are latched until `fault_clear` is high:
+## Functional architecture
 
-| Output | Fault                  | Condition                              |
-|--------|------------------------|----------------------------------------|
-| uo[0]  | Over-voltage           | ms_v > ov_limit, for N windows         |
-| uo[1]  | Under-voltage          | ms_v < uv_limit, for N windows         |
-| uo[2]  | Over-current           | ms_i > oc_limit, for N windows         |
-| uo[3]  | Over-power             | abs(P) > op_limit, for N windows       |
-| uo[4]  | Peak current           | abs(i) > peak limit, on one sample     |
-| uo[5]  | Thermal (inverse time) | accumulated excess of ms_i over pickup |
+A single iterative shift/add multiplier is shared between the voltage-square and current-square operations. For each accepted sample pair:
 
-`uo[6]` is the OR of all faults and `uo[7]` toggles once per window.
+```text
+v_sq = abs(v) × abs(v)
+i_sq = abs(i) × abs(i)
+```
 
-After reset all protection is disabled until limits are loaded.
+The squares are accumulated over 16 samples. The input range is signed 8-bit, so the absolute magnitude is 0–128 and the maximum square is 16384. A 19-bit accumulator is sufficient for a 16-sample sum.
+
+The design does not calculate square roots. Limits are provided as mean-square values, and the accumulated sum is compared directly against the limit multiplied by 16:
+
+| Protection | Trip condition |
+|---|---|
+| OV | `sum_v2 > ov_limit × 16` |
+| UV | `sum_v2 < uv_limit × 16` |
+| OC | `sum_i2 > oc_limit × 16` |
+
+A value exactly equal to its programmed threshold does not trip. Each fault output is sticky until `fault_clear` or reset.
+
+## Pinout
+
+| Pin | Name | Description |
+|---|---|---|
+| `ui[0]` | `sck` | SPI serial clock |
+| `ui[1]` | `cs_n` | SPI chip select, active low |
+| `ui[2]` | `mosi` | SPI master-out, chip-in data |
+| `ui[3]` | `fault_clear` | Clears all sticky trip flags |
+| `ui[7:4]` | — | Unused |
+| `uo[0]` | `trip_ov` | Over-voltage trip |
+| `uo[1]` | `trip_uv` | Under-voltage trip |
+| `uo[2]` | `trip_oc` | Over-current trip |
+| `uo[3:5]` | — | Unused, driven low |
+| `uo[6]` | `trip_any` | OR of the three trip flags |
+| `uo[7]` | `window_toggle` | Toggles once per completed 16-sample window |
+| `uio[7:0]` | — | Unused; output enables are low |
+
+There is no serial output/readback signal.
+
+## Serial protocol
+
+SPI mode 0 is used. Each frame is 24 bits, most-significant bit first:
+
+| Field | Width | Description |
+|---|---:|---|
+| Command | 8 bits | Operation selector |
+| Data | 16 bits | Sample pair or threshold |
+
+The serial clock should not exceed one eighth of the system clock. Allow at least four system-clock cycles of chip-select setup before the first rising SCK edge and at least four cycles after the last falling edge before releasing chip select. The input pins are synchronized internally.
+
+| Command | Payload | Meaning |
+|---|---|---|
+| `0x01` | `{voltage[7:0], current[7:0]}` | Signed 8-bit voltage and current sample pair |
+| `0x02` | `data[14:0]` | OV mean-square threshold |
+| `0x03` | `data[14:0]` | UV mean-square threshold |
+| `0x04` | `data[14:0]` | OC mean-square threshold |
+
+Thresholds are unsigned 15-bit values from 0 to 32767 and are expressed in mean-square units. To specify a nominal RMS amplitude threshold, square that amplitude before programming it.
+
+## Window processing
+
+A complete measurement window contains 16 sample pairs. The controller processes voltage and current squares sequentially using the shared multiplier. Once the sixteenth sample has been accumulated, it checks OV, UV, and OC, clears the accumulators, and returns to sample acquisition. The window output toggles at completion of the sixteenth accumulation.
+
+The SPI master should leave enough time between sample frames for the internal processing to complete. The supplied Cocotb testbench exercises the supported command set and the three protection conditions.
+
+## Reset values
+
+| Register | Reset value |
+|---|---:|
+| OV threshold | 32767 |
+| UV threshold | 0 |
+| OC threshold | 32767 |
+| Trip flags | 0 |
+| Window toggle | 0 |
+
+The default OV and OC thresholds are above the maximum possible 16-sample mean-square value, and the default UV threshold is zero. Load application-specific thresholds before enabling the monitor in a system.
 
 ## How to test
 
-Use a clock of up to 50 MHz. The serial port is SPI mode 0, with 24-bit frames
-sent MSB first: 8-bit command, then 16-bit data. Keep `sck` at or below clk/8.
-Hold `cs_n` low for at least 4 clocks before the first and after the last `sck`
-edge, and keep it high for at least 40 clocks between frames.
+Run the RTL regression in the Tiny Tapeout test environment:
 
-| Command | Data                          | Example |
-|---------|-------------------------------|---------|
-| 0x01    | sample {v[7:0], i[7:0]}       |         |
-| 0x02    | ov_limit (squared)            | 3433    |
-| 0x03    | uv_limit (squared)            | 1526    |
-| 0x04    | oc_limit (squared)            | 3000    |
-| 0x05    | op_limit                      | 3815    |
-| 0x06    | peak current limit            | 78      |
-| 0x07    | debounce windows N (0 to 15)  | 8       |
-| 0x08    | thermal pickup (squared)      | 858     |
-| 0x09    | thermal heat limit / 256      | 668     |
+```sh
+cd test
+make -B
+```
 
-1. Reset, then load the limits.
-2. Send sine samples, 64 per cycle, with voltage amplitude 78 and current
-   amplitude 39, current lagging by 6 samples. No fault should appear.
-3. Raise the current amplitude to 94: the peak fault latches.
-4. Pulse `fault_clear`, then hold the current amplitude at 63: the thermal
-   fault latches after about 160 windows.
+The GitHub Actions workflows also run RTL regression, documentation generation, and the ASIC hardening/GDS flow. Consult the branch's workflow history for the status associated with a specific commit.
 
-Readback: set `ui[5:4]` to choose ms_v (0), ms_i (1), real power (2, signed) or
-heat[23:8] (3). The value is returned on `uio[0]` in the first 16 bits of the
-next frame. Command 0x00 reads without changing anything.
+## External hardware and safety
 
-## External hardware
+A host microcontroller or FPGA is required to send samples and configure thresholds. The chip does not contain an ADC, voltage/current sensor, analog front end, or isolation circuitry. A real measurement system must provide correctly rated sensing, isolation, filtering, and sampling hardware.
 
-A microcontroller or FPGA board to act as the serial master and supply samples
-and limits. LEDs on `uo` are optional. Real measurements also need an ADC and
-isolated voltage and current sensing, read by the microcontroller.
+This RTL block is not a certified safety device. Validate scaling, thresholds, latency, and fail-safe behaviour in the complete target system before relying on it for equipment protection.
