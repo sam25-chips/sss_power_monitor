@@ -402,7 +402,7 @@ module tt_um_power_monitor (
 
                 ST_COOL: begin
                     ser_a <= ser_final;
-                    ser_b <= {8'd0, ser_b[15:8]};
+                    mul_work <= {8'd0, mul_work[15:8]};
                     ser_carry <= ser_sum[8];
                     if (byte_count == 2'd2) begin
                         if (!clear) heat <= ser_final;
