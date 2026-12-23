@@ -1,8 +1,8 @@
 project:
-  title:        "Square-root-free power monitor"
+  title:        "Compact RMS protection monitor"
   author:       "Samarth S Sastry"
   discord:      ""
-  description:  "Serial-input RMS, power and thermal protection controller"
+  description:  "SPI-input 16-sample voltage and current RMS protection controller"
   language:     "Verilog"
   clock_hz:     50000000
   tiles:        "1x1"      # experimental single-tile feasibility run
@@ -27,7 +27,7 @@ pinout:
   uo[5]: "trip_thermal"
   uo[6]: "trip_any"
   uo[7]: "window_toggle"
-  uio[0]: "miso"
+  uio[0]: ""
   uio[1]: ""
   uio[2]: ""
   uio[3]: ""
