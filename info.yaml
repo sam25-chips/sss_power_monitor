@@ -1,6 +1,6 @@
 project:
   title:        "Compact RMS Power Monitor"
-  author:       "Samarth S Sastry"
+  author:       "Samarth S Sastry, Raghavan S, Sathvik SK"
   discord:      ""
   description:  "1x1 SPI-input voltage and current RMS protection core with 16-sample windows"
   language:     "Verilog"
