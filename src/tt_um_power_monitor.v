@@ -14,7 +14,7 @@
 //==============================================================================
 `default_nettype none
 
-module tt_um_power_monitor (
+module tt_um_sam25_power_monitor (
     input  wire [7:0] ui_in,
     output wire [7:0] uo_out,
     input  wire [7:0] uio_in,
