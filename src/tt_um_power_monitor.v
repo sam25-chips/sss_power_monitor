@@ -1,23 +1,23 @@
 //==============================================================================
-// Tiny Tapeout power monitor -- byte-serial 1x1 architecture
+// Tiny Tapeout 1x1 power monitor -- reduced-area RMS protection core
 //
-// Architecture:
-//   * SPI input/output register and programmable protection limits
-//   * one iterative 8x8 shift/add multiplier shared by V^2, I^2 and V*I
-//   * one 8-bit carry datapath, reused over three byte cycles for every
-//     21/22/24-bit accumulation and thermal update
-//   * one shared 24-bit subtract/compare datapath for all window checks
-//   * 64-sample windows, stable readback snapshots and six latched protections
+// Retained:
+//   * SPI sample input and readback
+//   * 16-sample RMS-squared windows for voltage and current
+//   * OV, UV and OC latched protection outputs with programmable limits
+//
+// Removed to fit one tile:
+//   * real-power measurement/protection
+//   * peak-current protection
+//   * inverse-time thermal model/protection
+//   * programmable debounce counters
+//   * 64-sample window (reduced to 16 samples)
 //
 // SPI frame: 24 bits, MSB first = {cmd[7:0], data[15:0]}
 //   01 sample {signed V[7:0], signed I[7:0]}
-//   02 OV squared limit       03 UV squared limit
-//   04 OC squared limit       05 absolute real-power limit
-//   06 peak current magnitude 07 debounce windows
-//   08 pickup current squared 09 thermal limit / 256
-// Readback select ui_in[5:4]: 0 mean(V^2), 1 mean(I^2), 2 signed mean power,
-//                             3 thermal accumulator[23:8]
-// uo_out[5:0] = thermal, peak, OP, OC, UV, OV; bit 6 any trip; bit 7 window.
+//   02 OV squared limit, 03 UV squared limit, 04 OC squared limit
+// Readback select ui_in[5:4]: 0 mean(V^2), 1 mean(I^2), 2/3 zero.
+// uo_out[0]=OV, [1]=UV, [2]=OC, [6]=any trip, [7]=window toggle.
 //==============================================================================
 `default_nettype none
 
@@ -31,61 +31,52 @@ module tt_um_power_monitor (
     input  wire       clk,
     input  wire       rst_n
 );
-    localparam [3:0] ST_IDLE       = 4'd0;
-    localparam [3:0] ST_MUL        = 4'd1;
-    localparam [3:0] ST_ACC_INIT   = 4'd2;
-    localparam [3:0] ST_ACC_BYTES  = 4'd3;
-    localparam [3:0] ST_OV         = 4'd4;
-    localparam [3:0] ST_UV         = 4'd5;
-    localparam [3:0] ST_OC         = 4'd6;
-    localparam [3:0] ST_OP         = 4'd7;
-    localparam [3:0] ST_PICKUP     = 4'd8;
-    localparam [3:0] ST_TH_ADD     = 4'd9;
-    localparam [3:0] ST_TH_CMP     = 4'd10;
-    localparam [3:0] ST_COOL       = 4'd11;
+    localparam [3:0] ST_IDLE  = 4'd0;
+    localparam [3:0] ST_MUL_V = 4'd1;
+    localparam [3:0] ST_MUL_I = 4'd2;
+    localparam [3:0] ST_ACC_V = 4'd3;
+    localparam [3:0] ST_ACC_I = 4'd4;
+    localparam [3:0] ST_OV    = 4'd5;
+    localparam [3:0] ST_UV    = 4'd6;
+    localparam [3:0] ST_OC    = 4'd7;
 
     reg [3:0] state;
 
-    // Synchronize asynchronous serial/control inputs.
+    // Synchronize external serial/control inputs.
     reg [2:0] sck_s, cs_s;
     reg [1:0] mosi_s, clr_s;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            sck_s <= 3'b000;
-            cs_s <= 3'b111;
+            sck_s  <= 3'b000;
+            cs_s   <= 3'b111;
             mosi_s <= 2'b00;
-            clr_s <= 2'b00;
+            clr_s  <= 2'b00;
         end else begin
-            sck_s <= {sck_s[1:0], ui_in[0]};
-            cs_s <= {cs_s[1:0], ui_in[1]};
+            sck_s  <= {sck_s[1:0], ui_in[0]};
+            cs_s   <= {cs_s[1:0], ui_in[1]};
             mosi_s <= {mosi_s[0], ui_in[2]};
-            clr_s <= {clr_s[0], ui_in[3]};
+            clr_s  <= {clr_s[0], ui_in[3]};
         end
     end
 
-    wire clear = clr_s[1];
+    wire clear    = clr_s[1];
     wire sck_rise = ~cs_s[1] && (sck_s[2:1] == 2'b01);
-    wire cs_fall = (cs_s[2:1] == 2'b10);
-    wire cs_rise = (cs_s[2:1] == 2'b01);
+    wire cs_fall  = (cs_s[2:1] == 2'b10);
+    wire cs_rise  = (cs_s[2:1] == 2'b01);
 
-    // SPI shift register also supplies the MISO readback stream.
+    // SPI shift register and stable RMS readback snapshots.
     reg [23:0] sr;
     reg [4:0] nbits;
     reg [15:0] ms_v, ms_i;
-    reg signed [15:0] p_mean;
-    reg [23:0] heat;
-
-    wire [15:0] read_word =
-        (ui_in[5:4] == 2'd0) ? ms_v :
-        (ui_in[5:4] == 2'd1) ? ms_i :
-        (ui_in[5:4] == 2'd2) ? p_mean : heat[23:8];
+    wire [15:0] read_word = (ui_in[5:4] == 2'd0) ? ms_v :
+                            (ui_in[5:4] == 2'd1) ? ms_i : 16'd0;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            sr <= 24'd0;
+            sr    <= 24'd0;
             nbits <= 5'd0;
         end else if (cs_fall) begin
-            sr <= {read_word, 8'h00};
+            sr    <= {read_word, 8'h00};
             nbits <= 5'd0;
         end else if (sck_rise) begin
             sr <= {sr[22:0], mosi_s[1]};
@@ -99,335 +90,154 @@ module tt_um_power_monitor (
     wire [15:0] data = sr[15:0];
     wire sample_start = frame_ok && (cmd == 8'h01) && (state == ST_IDLE);
 
-    // Programmable protection thresholds.
-    reg [15:0] ov2, uv2, oc2, op_lim, pick2, heat_lim;
-    reg [7:0] peak_lim;
-    reg [3:0] trip_win;
+    // Three retained programmable limits.
+    reg [15:0] ov2, uv2, oc2;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             ov2 <= 16'hFFFF;
-            uv2 <= 16'h0000;
+            uv2 <= 16'd0;
             oc2 <= 16'hFFFF;
-            op_lim <= 16'hFFFF;
-            pick2 <= 16'hFFFF;
-            heat_lim <= 16'hFFFF;
-            peak_lim <= 8'hFF;
-            trip_win <= 4'd1;
         end else if (frame_ok) begin
             case (cmd)
                 8'h02: ov2 <= data;
                 8'h03: uv2 <= data;
                 8'h04: oc2 <= data;
-                8'h05: op_lim <= data;
-                8'h06: peak_lim <= data[7:0];
-                8'h07: trip_win <= data[3:0];
-                8'h08: pick2 <= data;
-                8'h09: heat_lim <= data;
                 default: ;
             endcase
         end
     end
 
-    // Window accumulators and sample state.
-    reg [23:0] acc_v2, acc_i2;
-    reg signed [23:0] acc_p;
-    reg [5:0] sample_count;
+    // Absolute sample magnitudes.
+    wire [7:0] v_mag = data[15] ? (~data[15:8] + 8'd1) : data[15:8];
+    wire [7:0] i_mag = data[7]  ? (~data[7:0]  + 8'd1) : data[7:0];
     reg [7:0] v_abs, i_abs;
-    reg p_negative;
-    reg [1:0] mul_op;
-    reg [2:0] mul_count;
+
+    // One iterative 8x8 shift/add multiplier, reused for V^2 and I^2.
+    reg [7:0] mul_mcand;
     reg [15:0] mul_work;
-
-    wire [7:0] v_magnitude = data[15] ? (~data[15:8] + 8'd1) : data[15:8];
-    wire [7:0] i_magnitude = data[7] ? (~data[7:0] + 8'd1) : data[7:0];
-    wire [7:0] mul_mcand = (mul_op == 2'd1) ? i_abs : v_abs;
-    wire [8:0] mul_add = {1'b0, mul_work[15:8]} +
+    reg [2:0] mul_count;
+    wire [8:0] mul_sum = {1'b0, mul_work[15:8]} +
                          (mul_work[0] ? {1'b0, mul_mcand} : 9'd0);
-    wire [15:0] mul_shifted = {mul_add[7:0], mul_work[7:1]};
+    wire [15:0] mul_next = {mul_sum[7:0], mul_work[7:1]};
+    reg [15:0] v_square;
 
-    // The sole wide arithmetic resource is a byte adder. The selected
-    // accumulator itself rotates through the byte engine, avoiding a second
-    // 24-bit temporary accumulator register.
-    reg ser_sub, ser_carry;
-    reg [1:0] byte_count;
-    wire [7:0] ser_b_byte = mul_work[7:0] ^ {8{ser_sub}};
-    wire [23:0] serial_acc = (state == ST_ACC_BYTES) ?
-        ((mul_op == 2'd0) ? acc_v2 : (mul_op == 2'd1) ? acc_i2 : acc_p) : heat;
-    wire [8:0] ser_sum = {1'b0, serial_acc[7:0]} + {1'b0, ser_b_byte} + ser_carry;
-    wire [23:0] ser_final = {ser_sum[7:0], serial_acc[23:8]};
+    // Sixteen samples: max sum = 16 * 128^2 = 262144 (19 bits).
+    reg [18:0] acc_v, acc_i;
+    reg [3:0] sample_count;
+    wire [18:0] acc_i_next = acc_i + {3'b000, mul_work};
+    wire [18:0] acc_v_next = acc_v + {3'b000, v_square};
 
-    // Shared unsigned compare: subtract once, then decode borrow/equality.
-    reg [15:0] cmp_a, cmp_b;
-    wire [16:0] cmp_diff = {1'b0, cmp_a} - {1'b0, cmp_b};
-    wire cmp_lt = cmp_diff[16];
-    wire cmp_eq = !(|cmp_diff[15:0]);
-    wire cmp_gt = !cmp_diff[16] && !cmp_eq;
-    wire cmp_ge = !cmp_diff[16];
-    wire op_bad = p_mean[15] ? cmp_ge : cmp_gt;
+    // Shared comparison operand mux for the three protection checks.
+    wire [15:0] cmp_a = (state == ST_OV) ? ms_v :
+                        (state == ST_UV) ? ms_v : ms_i;
+    wire [15:0] cmp_b = (state == ST_OV) ? ov2 :
+                        (state == ST_UV) ? uv2 : oc2;
+    wire cmp_gt = (cmp_a > cmp_b);
+    wire cmp_lt = (cmp_a < cmp_b);
 
-    // Select operands for the shared comparator.
-    always @* begin
-        cmp_a = 16'd0;
-        cmp_b = 16'd0;
-        case (state)
-            ST_OV: begin cmp_a = ms_v; cmp_b = ov2; end
-            ST_UV: begin cmp_a = ms_v; cmp_b = uv2; end
-            ST_OC: begin cmp_a = ms_i; cmp_b = oc2; end
-            ST_OP: begin cmp_a = p_mean[15] ? ~p_mean : p_mean; cmp_b = op_lim; end
-            ST_PICKUP: begin cmp_a = ms_i; cmp_b = pick2; end
-            ST_TH_CMP: begin cmp_a = heat[23:8]; cmp_b = heat_lim; end
-            default: ;
-        endcase
-    end
-
-    // Protection state.
-    reg [4:0] flags;
-    reg trip_thermal;
-    reg [3:0] db_ov, db_uv, db_oc, db_op;
-    reg [3:0] db_selected;
-    wire [4:0] db_inc = {1'b0, db_selected} + 5'd1;
-    wire db_reached = db_inc >= {1'b0, trip_win};
-    always @* begin
-        case (state)
-            ST_OV: db_selected = db_ov;
-            ST_UV: db_selected = db_uv;
-            ST_OC: db_selected = db_oc;
-            default: db_selected = db_op;
-        endcase
-    end
-
-    // Peak protection is checked as the sample is accepted.
+    reg [2:0] flags;
+    reg beat;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            flags <= 5'd0;
-            trip_thermal <= 1'b0;
-            db_ov <= 4'd0;
-            db_uv <= 4'd0;
-            db_oc <= 4'd0;
-            db_op <= 4'd0;
+            flags <= 3'd0;
         end else if (clear) begin
-            flags <= 5'd0;
-            trip_thermal <= 1'b0;
-            db_ov <= 4'd0;
-            db_uv <= 4'd0;
-            db_oc <= 4'd0;
-            db_op <= 4'd0;
+            flags <= 3'd0;
         end else begin
-            if (sample_start && (i_magnitude > peak_lim))
-                flags[4] <= 1'b1;
             case (state)
-                ST_OV: begin
-                    if (!cmp_gt) db_ov <= 4'd0;
-                    else begin
-                        if (db_reached) flags[0] <= 1'b1;
-                        if (!(&db_ov)) db_ov <= db_inc[3:0];
-                    end
-                end
-                ST_UV: begin
-                    if (!cmp_lt) db_uv <= 4'd0;
-                    else begin
-                        if (db_reached) flags[1] <= 1'b1;
-                        if (!(&db_uv)) db_uv <= db_inc[3:0];
-                    end
-                end
-                ST_OC: begin
-                    if (!cmp_gt) db_oc <= 4'd0;
-                    else begin
-                        if (db_reached) flags[2] <= 1'b1;
-                        if (!(&db_oc)) db_oc <= db_inc[3:0];
-                    end
-                end
-                ST_OP: begin
-                    if (!op_bad) db_op <= 4'd0;
-                    else begin
-                        if (db_reached) flags[3] <= 1'b1;
-                        if (!(&db_op)) db_op <= db_inc[3:0];
-                    end
-                end
+                ST_OV: if (cmp_gt) flags[0] <= 1'b1;
+                ST_UV: if (cmp_lt) flags[1] <= 1'b1;
+                ST_OC: if (cmp_gt) flags[2] <= 1'b1;
                 default: ;
             endcase
-            if ((state == ST_TH_CMP) && (heat_lim != 16'hFFFF) && cmp_ge)
-                trip_thermal <= 1'b1;
         end
     end
 
-    // Main datapath/controller. All long-word additions use the same 8-bit
-    // byte engine; no 21/22/24-bit adders are inferred for the data path.
+    // Sample processing controller.
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            state <= ST_IDLE;
-            sample_count <= 6'd0;
-            mul_op <= 2'd0;
-            mul_count <= 3'd0;
-            mul_work <= 16'd0;
-            p_negative <= 1'b0;
-            v_abs <= 8'd0;
-            i_abs <= 8'd0;
-            ser_sub <= 1'b0;
-            ser_carry <= 1'b0;
-            byte_count <= 2'd0;
-            acc_v2 <= 24'd0;
-            acc_i2 <= 24'd0;
-            acc_p <= 24'sd0;
-            ms_v <= 16'd0;
-            ms_i <= 16'd0;
-            p_mean <= 16'sd0;
-            heat <= 24'd0;
+            state        <= ST_IDLE;
+            v_abs        <= 8'd0;
+            i_abs        <= 8'd0;
+            mul_mcand    <= 8'd0;
+            mul_work     <= 16'd0;
+            mul_count    <= 3'd0;
+            v_square     <= 16'd0;
+            acc_v        <= 19'd0;
+            acc_i        <= 19'd0;
+            sample_count <= 4'd0;
+            ms_v         <= 16'd0;
+            ms_i         <= 16'd0;
+            beat         <= 1'b0;
         end else begin
-            if (clear)
-                heat <= 24'd0;
-
             case (state)
                 ST_IDLE: begin
                     if (sample_start) begin
-                        v_abs <= v_magnitude;
-                        i_abs <= i_magnitude;
-                        p_negative <= data[15] ^ data[7];
-                        mul_op <= 2'd0;
+                        v_abs     <= v_mag;
+                        i_abs     <= i_mag;
+                        mul_mcand <= v_mag;
+                        mul_work  <= {8'd0, v_mag};
                         mul_count <= 3'd0;
-                        mul_work <= {8'd0, v_magnitude};
-                        state <= ST_MUL;
+                        state     <= ST_MUL_V;
                     end
                 end
 
-                ST_MUL: begin
-                    mul_work <= mul_shifted;
-                    // When the multiplier's top bit is zero, the seventh
-                    // add/shift is followed only by a final shift. Fold that
-                    // last shift into this cycle and save one controller beat.
-                    if ((mul_count == 3'd6) && !mul_work[1]) begin
-                        mul_work <= {1'b0, mul_shifted[15:1]};
-                        state <= ST_ACC_INIT;
-                    end else if (mul_count == 3'd7) begin
-                        state <= ST_ACC_INIT;
+                ST_MUL_V: begin
+                    mul_work <= mul_next;
+                    if (mul_count == 3'd7) begin
+                        v_square  <= mul_next;
+                        mul_mcand <= i_abs;
+                        mul_work  <= {8'd0, i_abs};
+                        mul_count <= 3'd0;
+                        state     <= ST_MUL_I;
                     end else begin
                         mul_count <= mul_count + 1'b1;
                     end
                 end
 
-                ST_ACC_INIT: begin
-                    ser_sub <= (mul_op == 2'd2) && p_negative;
-                    ser_carry <= (mul_op == 2'd2) && p_negative;
-                    byte_count <= 2'd0;
-                    state <= ST_ACC_BYTES;
+                ST_MUL_I: begin
+                    mul_work <= mul_next;
+                    if (mul_count == 3'd7) begin
+                        state <= ST_ACC_V;
+                    end else begin
+                        mul_count <= mul_count + 1'b1;
+                    end
                 end
 
-                ST_ACC_BYTES: begin
-                    mul_work <= {8'd0, mul_work[15:8]};
-                    ser_carry <= ser_sum[8];
-                    // Rotate the selected accumulator after every byte so
-                    // the next cycle operates on its next byte.
-                    if (mul_op == 2'd0)
-                        acc_v2 <= ser_final;
-                    else if (mul_op == 2'd1)
-                        acc_i2 <= ser_final;
-                    else
-                        acc_p <= ser_final;
+                ST_ACC_V: begin
+                    acc_v <= acc_v_next;
+                    state <= ST_ACC_I;
+                end
 
-                    if (byte_count == 2'd2) begin
-                        if (mul_op != 2'd2) begin
-                            mul_op <= mul_op + 1'b1;
-                            mul_count <= 3'd0;
-                            if (mul_op == 2'd0) begin
-                                mul_work <= {8'd0, i_abs};
-                            end else begin
-                                mul_work <= {8'd0, i_abs};
-                            end
-                            state <= ST_MUL;
-                        end else begin
-                            if (sample_count == 6'd63) begin
-                                // Snapshot the completed window. The power
-                                // result includes the just-computed high byte.
-                                ms_v <= {1'b0, acc_v2[20:6]};
-                                ms_i <= {1'b0, acc_i2[20:6]};
-                                p_mean <= $signed(ser_final[21:6]);
-                                acc_v2 <= 24'd0;
-                                acc_i2 <= 24'd0;
-                                acc_p <= 24'sd0;
-                                sample_count <= 6'd0;
-                                state <= ST_OV;
-                            end else begin
-                                sample_count <= sample_count + 1'b1;
-                                state <= ST_IDLE;
-                            end
-                        end
+                ST_ACC_I: begin
+                    acc_i <= acc_i_next;
+                    if (sample_count == 4'd15) begin
+                        // Divide each 16-sample sum by 16 for mean-square.
+                        ms_v <= {1'b0, acc_v[18:4]};
+                        ms_i <= {1'b0, acc_i_next[18:4]};
+                        acc_v <= 19'd0;
+                        acc_i <= 19'd0;
+                        sample_count <= 4'd0;
+                        state <= ST_OV;
+                        beat <= ~beat;
                     end else begin
-                        byte_count <= byte_count + 1'b1;
+                        sample_count <= sample_count + 1'b1;
+                        state <= ST_IDLE;
                     end
                 end
 
                 ST_OV: state <= ST_UV;
                 ST_UV: state <= ST_OC;
-                ST_OC: state <= ST_OP;
-                ST_OP: state <= ST_PICKUP;
-
-                ST_PICKUP: begin
-                    if (cmp_gt) begin
-                        // The shared subtract result is exactly ms_i-pick2.
-                        mul_work <= cmp_diff[15:0];
-                        ser_sub <= 1'b0;
-                        ser_carry <= 1'b0;
-                        byte_count <= 2'd0;
-                        state <= ST_TH_ADD;
-                    end else if (heat != 24'd0) begin
-                        mul_work <= (heat >> 10);
-                        ser_sub <= 1'b1;
-                        ser_carry <= 1'b1;
-                        byte_count <= 2'd0;
-                        state <= ST_COOL;
-                    end else begin
-                        state <= ST_IDLE;
-                    end
-                end
-
-                ST_TH_ADD: begin
-                    mul_work <= {8'd0, mul_work[15:8]};
-                    ser_carry <= ser_sum[8];
-                    if (!clear) begin
-                        if (byte_count == 2'd2)
-                            heat <= ser_sum[8] ? 24'hFFFFFF : ser_final;
-                        else
-                            heat <= ser_final;
-                    end
-                    if (byte_count == 2'd2) begin
-                        state <= ST_TH_CMP;
-                    end else begin
-                        byte_count <= byte_count + 1'b1;
-                    end
-                end
-
-                ST_TH_CMP: state <= ST_IDLE;
-
-                ST_COOL: begin
-                    mul_work <= {8'd0, mul_work[15:8]};
-                    ser_carry <= ser_sum[8];
-                    if (!clear) heat <= ser_final;
-                    if (byte_count == 2'd2) begin
-                        state <= ST_IDLE;
-                    end else begin
-                        byte_count <= byte_count + 1'b1;
-                    end
-                end
-
+                ST_OC: state <= ST_IDLE;
                 default: state <= ST_IDLE;
             endcase
         end
     end
 
-    // Beat toggles on each completed 64-sample window.
-    reg beat;
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n)
-            beat <= 1'b0;
-        else if ((state == ST_ACC_BYTES) && (byte_count == 2'd2) &&
-                 (mul_op == 2'd2) && (sample_count == 6'd63))
-            beat <= ~beat;
-    end
-
-    assign uo_out = {beat, (|flags) | trip_thermal, trip_thermal, flags};
+    assign uo_out  = {beat, (|flags), 3'b000, flags};
     assign uio_out = {7'd0, sr[23]};
-    assign uio_oe = 8'h01;
+    assign uio_oe  = 8'h01;
 
     wire _unused = &{ena, uio_in, ui_in[7:6], 1'b0};
 endmodule
+
 `default_nettype wire
