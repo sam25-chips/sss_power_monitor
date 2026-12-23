@@ -145,7 +145,6 @@ module tt_um_power_monitor (
     end
 
     //---------------- shared sample and multiplier registers -----------------
-    reg [7:0] sample_v, sample_i;
     reg [7:0] va, ia;
     reg       p_neg;
     reg [1:0] op;                  // 0: V*V, 1: I*I, 2: V*I
@@ -205,15 +204,15 @@ module tt_um_power_monitor (
 
         case (state)
             ST_ABS_V: begin
-                alu_b   = {16'd0, sample_v};
-                alu_sub = sample_v[7];
-                alu_cin = sample_v[7];
+                alu_b   = {16'd0, va};
+                alu_sub = va[7];
+                alu_cin = va[7];
             end
 
             ST_ABS_I: begin
-                alu_b   = {16'd0, sample_i};
-                alu_sub = sample_i[7];
-                alu_cin = sample_i[7];
+                alu_b   = {16'd0, ia};
+                alu_sub = ia[7];
+                alu_cin = ia[7];
             end
 
             ST_PEAK: begin
@@ -229,7 +228,7 @@ module tt_um_power_monitor (
             end
 
             ST_ACC: begin
-                alu_a   = {2'd0, acc_base};
+                alu_a   = (op == 2'd2) ? {{2{acc_p[21]}}, acc_p} : {2'd0, acc_base};
                 alu_b   = {8'd0, prod};
                 alu_sub = (op == 2'd2) && p_neg;
                 alu_cin = alu_sub;
@@ -413,8 +412,8 @@ module tt_um_power_monitor (
     //---------------- sample and multiplier datapath -------------------------
     always @(posedge clk) begin
         if ((state == ST_IDLE) && new_sample) begin
-            sample_v <= data[15:8];
-            sample_i <= data[7:0];
+            va <= data[15:8];
+            ia <= data[7:0];
             p_neg    <= data[15] ^ data[7];
         end
 
