@@ -292,7 +292,7 @@ module tt_um_power_monitor (
                     // add/shift is followed only by a final shift. Fold that
                     // last shift into this cycle and save one controller beat.
                     if ((mul_count == 3'd6) && !mul_work[1]) begin
-                        product <= {1'b0, mul_shifted[15:1]};
+                        mul_work <= {1'b0, mul_shifted[15:1]};
                         state <= ST_ACC_INIT;
                     end else if (mul_count == 3'd7) begin
                         state <= ST_ACC_INIT;
@@ -386,7 +386,7 @@ module tt_um_power_monitor (
 
                 ST_TH_ADD: begin
                     ser_a <= ser_final;
-                    ser_b <= {8'd0, ser_b[23:8]};
+                    ser_b <= {8'd0, ser_b[15:8]};
                     ser_carry <= ser_sum[8];
                     if (byte_count == 2'd2) begin
                         if (!clear) heat <= ser_sum[8] ? 24'hFFFFFF : ser_final;
@@ -400,7 +400,7 @@ module tt_um_power_monitor (
 
                 ST_COOL: begin
                     ser_a <= ser_final;
-                    ser_b <= {8'd0, ser_b[23:8]};
+                    ser_b <= {8'd0, ser_b[15:8]};
                     ser_carry <= ser_sum[8];
                     if (byte_count == 2'd2) begin
                         if (!clear) heat <= ser_final;
