@@ -131,6 +131,7 @@ async def test_power_monitor_all_protections(dut):
         (0x06, 0xFF), (0x07, 2), (0x08, 0xFFFF), (0x09, 0xFFFF)
     ])
     await chip.windows(2, 78, 80)
+    dut._log.info(f"DEBUG OC ms_i={int(dut.ms_i.value)} db_oc={int(dut.db_oc.value)} cmp_a={int(dut.cmp_a.value)} cmp_b={int(dut.cmp_b.value)} diff={int(dut.cmp_diff.value)} state={int(dut.state.value)} flags={int(dut.flags.value)}")
     assert chip.flag(OC)
     assert chip.flag(PEAK) == 0 and chip.flag(OP) == 0
     await chip.clear()
