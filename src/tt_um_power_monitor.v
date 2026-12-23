@@ -98,6 +98,10 @@ module tt_um_power_monitor (
             sr <= {rd, 8'h00};
         else if (sck_rise)
             sr <= {sr[22:0], mosi_s[1]};
+        else if (state == ST_ABS_V)
+            sr[15:8] <= alu_y[7:0];
+        else if (state == ST_ABS_I)
+            sr[7:0] <= alu_y[7:0];
     end
 
     always @(posedge clk or negedge rst_n) begin
@@ -145,14 +149,14 @@ module tt_um_power_monitor (
     end
 
     //---------------- shared sample and multiplier registers -----------------
-    reg [7:0] sample_v, sample_i;
-    reg [7:0] va, ia;
     reg       p_neg;
     reg [1:0] op;                  // 0: V*V, 1: I*I, 2: V*I
     reg [2:0] bitn;
     reg [15:0] prod;
 
-    wire [7:0] mcand = (op == 2'd1) ? ia : va;
+    // The SPI shift register doubles as the two absolute-value operand
+    // registers after the command/data frame has been decoded.
+    wire [7:0] mcand = (op == 2'd1) ? sr[7:0] : sr[15:8];
     wire [8:0] mul_sum = alu_ext[8:0];
     wire [15:0] nxt_prod = {mul_sum, prod[7:1]};
 
@@ -205,19 +209,19 @@ module tt_um_power_monitor (
 
         case (state)
             ST_ABS_V: begin
-                alu_b   = {16'd0, sample_v};
-                alu_sub = sample_v[7];
-                alu_cin = sample_v[7];
+                alu_b   = {16'd0, sr[15:8]};
+                alu_sub = sr[15];
+                alu_cin = sr[15];
             end
 
             ST_ABS_I: begin
-                alu_b   = {16'd0, sample_i};
-                alu_sub = sample_i[7];
-                alu_cin = sample_i[7];
+                alu_b   = {16'd0, sr[7:0]};
+                alu_sub = sr[7];
+                alu_cin = sr[7];
             end
 
             ST_PEAK: begin
-                alu_a   = {16'd0, ia};
+                alu_a   = {16'd0, sr[7:0]};
                 alu_b   = {16'd0, peak_lim};
                 alu_sub = 1'b1;
                 alu_cin = 1'b1;
@@ -413,26 +417,18 @@ module tt_um_power_monitor (
     //---------------- sample and multiplier datapath -------------------------
     always @(posedge clk) begin
         if ((state == ST_IDLE) && new_sample) begin
-            sample_v <= data[15:8];
-            sample_i <= data[7:0];
             p_neg    <= data[15] ^ data[7];
         end
 
-        if (state == ST_ABS_V)
-            va <= alu_y[7:0];
-
-        if (state == ST_ABS_I)
-            ia <= alu_y[7:0];
-
         if (state == ST_PEAK)
-            prod <= {8'd0, va};
+            prod <= {8'd0, sr[15:8]};
 
         if (state == ST_MUL)
             prod <= nxt_prod;
 
         if (state == ST_ACC) begin
             if (op == 2'd0 || op == 2'd1)
-                prod <= {8'd0, ia};
+                prod <= {8'd0, sr[7:0]};
         end
 
         if (state == ST_HEAT_DELTA)
