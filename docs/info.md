@@ -86,6 +86,10 @@ The SPI master should leave enough time between sample frames for the internal p
 
 The default OV and OC thresholds are above the maximum possible 16-sample mean-square value, and the default UV threshold is zero. Load application-specific thresholds before enabling the monitor in a system.
 
+## Verification status
+
+The implementation has passed the reported RTL regression, Tiny Tapeout precheck, detailed-routing DRC, antenna checks, and Magic DRC. The detailed post-route timing and physical-area/utilization figures, including report provenance and tool warnings, are documented in [`verification.md`](verification.md). Those values are tied to a specific implementation commit and workflow run; consult the verification report and the current GitHub Actions run before treating them as results for a newer commit.
+
 ## How to test
 
 Run the RTL regression in the Tiny Tapeout test environment:
@@ -95,7 +99,7 @@ cd test
 make -B
 ```
 
-The GitHub Actions workflows also run RTL regression, documentation generation, and the ASIC hardening/GDS flow. Consult the branch's workflow history for the status associated with a specific commit.
+The GitHub Actions workflows also run RTL regression, documentation generation, and the ASIC hardening/GDS flow. Consult the workflow history for the status associated with a specific commit.
 
 ## External hardware and safety
 
