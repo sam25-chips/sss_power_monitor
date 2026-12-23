@@ -1,4 +1,4 @@
-# Cocotb regression for the Tiny Tapeout power monitor.
+# Cocotb regression for the reduced 1x1 RMS protection core.
 import math
 
 import cocotb
@@ -6,7 +6,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge
 
 SCK, CS_N, MOSI, CLEAR = 0, 1, 2, 3
-OV, UV, OC, OP, PEAK, THERMAL, ANY = range(7)
+OV, UV, OC, ANY = 0, 1, 2, 6
 
 
 class Chip:
@@ -46,11 +46,12 @@ class Chip:
         await self.wait(6)
         return await self.frame(0x00, 0)
 
-    async def windows(self, count, amp_v, amp_i, lag=6, post_wait=40):
-        for _ in range(count * 64):
-            v = int(amp_v * math.sin(2 * math.pi * self.n / 64))
-            i = int(amp_i * math.sin(2 * math.pi * (self.n - lag) / 64))
-            await self.frame(0x01, ((v & 0xFF) << 8) | (i & 0xFF), post_wait=post_wait)
+    async def windows(self, count, amp_v, amp_i, post_wait=4):
+        # One complete sine period is sampled in each 16-sample window.
+        for _ in range(count * 16):
+            v = int(amp_v * math.sin(2 * math.pi * self.n / 16))
+            i = int(amp_i * math.sin(2 * math.pi * self.n / 16))
+            await self.frame(0x01, ((v & 0xFF) << 8) | (i & 0xFF), post_wait)
             self.n += 1
 
     async def clear(self):
@@ -69,7 +70,7 @@ async def load_limits(chip, pairs):
 
 
 @cocotb.test()
-async def test_power_monitor_all_protections(dut):
+async def test_reduced_rms_protections(dut):
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
     chip = Chip(dut)
 
@@ -82,66 +83,33 @@ async def test_power_monitor_all_protections(dut):
     await chip.wait(5)
     assert int(dut.uio_oe.value) == 0x01
 
-    await load_limits(chip, [
-        (0x02, 3433), (0x03, 1526), (0x04, 3000), (0x05, 3815),
-        (0x06, 78), (0x07, 2), (0x08, 858), (0x09, 8)
-    ])
+    await load_limits(chip, [(0x02, 3433), (0x03, 1526), (0x04, 3000)])
 
-    dut._log.info("nominal load")
-    # Exercise the minimum permitted CS-high gap between successive frames.
-    # The sample datapath must not depend on the SPI shift register after
-    # accepting a frame.
-    await chip.windows(1, 78, 39, post_wait=4)
+    dut._log.info("nominal RMS readback")
     await chip.windows(1, 78, 39)
-    ms_v, ms_i, power = [await chip.read(s) for s in (0, 1, 2)]
-    dut._log.info(f"ms_v={ms_v} ms_i={ms_i} p={power}")
+    ms_v, ms_i = await chip.read(0), await chip.read(1)
+    dut._log.info(f"mean_v2={ms_v} mean_i2={ms_i}")
     assert 2900 < ms_v < 3100
     assert 700 < ms_i < 790
-    assert 1200 < power < 1320
-    assert chip.flag(ANY) == 0
-
-    dut._log.info("peak-current protection")
-    await chip.windows(1, 78, 94)
-    assert chip.flag(PEAK)
-    await chip.windows(1, 78, 39)
-    await chip.clear()
-    assert chip.flag(ANY) == 0
-
-    dut._log.info("inverse-time thermal protection")
-    await chip.windows(8, 78, 51)
-    assert chip.flag(THERMAL)
-    assert chip.flag(PEAK) == 0 and chip.flag(OC) == 0
-    await chip.clear()
     assert chip.flag(ANY) == 0
 
     dut._log.info("under-voltage protection")
-    await chip.windows(3, 47, 39)
+    await chip.windows(1, 47, 39)
     assert chip.flag(UV)
+    assert chip.flag(OV) == 0 and chip.flag(OC) == 0
     await chip.clear()
+    assert chip.flag(ANY) == 0
 
     dut._log.info("over-voltage protection")
-    await chip.windows(2, 90, 39)
+    await chip.windows(1, 90, 39)
     assert chip.flag(OV)
     assert chip.flag(UV) == 0 and chip.flag(OC) == 0
     await chip.clear()
 
     dut._log.info("over-current protection")
-    await load_limits(chip, [
-        (0x02, 0xFFFF), (0x03, 0), (0x04, 3000), (0x05, 0xFFFF),
-        (0x06, 0xFF), (0x07, 2), (0x08, 0xFFFF), (0x09, 0xFFFF)
-    ])
-    await chip.windows(2, 78, 80)
+    await load_limits(chip, [(0x02, 0xFFFF), (0x03, 0), (0x04, 3000)])
+    await chip.windows(1, 78, 80)
     assert chip.flag(OC)
-    assert chip.flag(PEAK) == 0 and chip.flag(OP) == 0
+    assert chip.flag(OV) == 0 and chip.flag(UV) == 0
     await chip.clear()
-
-    dut._log.info("over-power protection with negative real power")
-    await load_limits(chip, [
-        (0x02, 0xFFFF), (0x03, 0), (0x04, 0xFFFF), (0x05, 3000),
-        (0x06, 0xFF), (0x07, 2), (0x08, 0xFFFF), (0x09, 0xFFFF)
-    ])
-    await chip.windows(2, 100, 100, lag=40)
-    negative_power = await chip.read(2)
-    assert negative_power & 0x8000, f"expected signed negative power, got 0x{negative_power:04x}"
-    assert chip.flag(OP)
-    assert chip.flag(OV) == 0 and chip.flag(OC) == 0
+    assert chip.flag(ANY) == 0
