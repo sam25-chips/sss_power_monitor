@@ -98,10 +98,7 @@ module tt_um_power_monitor (
             sr <= {rd, 8'h00};
         else if (sck_rise)
             sr <= {sr[22:0], mosi_s[1]};
-        else if (state == ST_ABS_V)
-            sr[15:8] <= alu_y[7:0];
-        else if (state == ST_ABS_I)
-            sr[7:0] <= alu_y[7:0];
+
     end
 
     always @(posedge clk or negedge rst_n) begin
@@ -154,9 +151,11 @@ module tt_um_power_monitor (
     reg [2:0] bitn;
     reg [15:0] prod;
 
-    // The SPI shift register doubles as the two absolute-value operand
-    // registers after the command/data frame has been decoded.
-    wire [7:0] mcand = (op == 2'd1) ? sr[7:0] : sr[15:8];
+    // Capture each accepted sample independently of the SPI shift register.
+    // Convert the raw signed bytes to magnitudes in place, then reuse them
+    // throughout the three multiply operations.
+    reg [7:0] sample_v, sample_i;
+    wire [7:0] mcand = (op == 2'd1) ? sample_i : sample_v;
     wire [8:0] mul_sum = alu_ext[8:0];
     wire [15:0] nxt_prod = {mul_sum, prod[7:1]};
 
@@ -209,19 +208,19 @@ module tt_um_power_monitor (
 
         case (state)
             ST_ABS_V: begin
-                alu_b   = {16'd0, sr[15:8]};
-                alu_sub = sr[15];
-                alu_cin = sr[15];
+                alu_b   = {16'd0, sample_v};
+                alu_sub = sample_v[7];
+                alu_cin = sample_v[7];
             end
 
             ST_ABS_I: begin
-                alu_b   = {16'd0, sr[7:0]};
-                alu_sub = sr[7];
-                alu_cin = sr[7];
+                alu_b   = {16'd0, sample_i};
+                alu_sub = sample_i[7];
+                alu_cin = sample_i[7];
             end
 
             ST_PEAK: begin
-                alu_a   = {16'd0, sr[7:0]};
+                alu_a   = {16'd0, sample_i};
                 alu_b   = {16'd0, peak_lim};
                 alu_sub = 1'b1;
                 alu_cin = 1'b1;
@@ -233,7 +232,7 @@ module tt_um_power_monitor (
             end
 
             ST_ACC: begin
-                alu_a   = {2'd0, acc_base};
+                alu_a   = (op == 2'd2) ? {{2{acc_p[21]}}, acc_p} : {2'd0, acc_base};
                 alu_b   = {8'd0, prod};
                 alu_sub = (op == 2'd2) && p_neg;
                 alu_cin = alu_sub;
@@ -417,18 +416,24 @@ module tt_um_power_monitor (
     //---------------- sample and multiplier datapath -------------------------
     always @(posedge clk) begin
         if ((state == ST_IDLE) && new_sample) begin
+            sample_v <= data[15:8];
+            sample_i <= data[7:0];
             p_neg    <= data[15] ^ data[7];
         end
+        if (state == ST_ABS_V)
+            sample_v <= alu_y[7:0];
+        if (state == ST_ABS_I)
+            sample_i <= alu_y[7:0];
 
         if (state == ST_PEAK)
-            prod <= {8'd0, sr[15:8]};
+            prod <= {8'd0, sample_v};
 
         if (state == ST_MUL)
             prod <= nxt_prod;
 
         if (state == ST_ACC) begin
             if (op == 2'd0 || op == 2'd1)
-                prod <= {8'd0, sr[7:0]};
+                prod <= {8'd0, sample_i};
         end
 
         if (state == ST_HEAT_DELTA)
