@@ -186,7 +186,9 @@ module tt_um_power_monitor (
     wire [23:0] alu_y = alu_ext[23:0];
 
     // For A-B, carry-out means A >= B. Equality distinguishes > from >=.
-    wire cmp_equal = (alu_a == alu_b);
+    // Reuse the subtract result for equality instead of building a second
+    // 24-bit equality comparator in parallel with the shared ALU.
+    wire cmp_equal = (alu_y == 24'd0);
     wire cmp_bad = cmp_less ? !alu_ext[24] :
                    cmp_ge   ?  alu_ext[24] :
                                (alu_ext[24] && !cmp_equal);
