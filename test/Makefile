@@ -34,7 +34,7 @@ COMPILE_ARGS += -I$(SRC_DIR)
 
 # test.py drives the actual design ports. tb.v is a separate, standalone
 # Verilog testbench and must not be compiled into the Cocotb simulation.
-TOPLEVEL = tt_um_power_monitor
+TOPLEVEL = tt_um_sam25_power_monitor
 COCOTB_TEST_MODULES = test
 
 include $(shell cocotb-config --makefiles)/Makefile.sim
