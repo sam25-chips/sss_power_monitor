@@ -6,7 +6,7 @@ project:
   language:     "Verilog"
   clock_hz:     50000000
   tiles:        "1x1"
-  top_module:   "tt_um_power_monitor"
+  top_module:   "tt_um_sam25_power_monitor"
   source_files:
     - "tt_um_power_monitor.v"
 
