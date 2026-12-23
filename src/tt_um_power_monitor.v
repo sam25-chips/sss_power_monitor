@@ -132,6 +132,7 @@ module tt_um_power_monitor (
     reg [20:0] acc_v2, acc_i2;
     reg signed [21:0] acc_p;
     reg [5:0] sample_count;
+    reg [7:0] v_abs, i_abs;
     reg p_negative;
     reg [1:0] mul_op;
     reg [2:0] mul_count;
@@ -139,7 +140,7 @@ module tt_um_power_monitor (
 
     wire [7:0] v_magnitude = data[15] ? (~data[15:8] + 8'd1) : data[15:8];
     wire [7:0] i_magnitude = data[7] ? (~data[7:0] + 8'd1) : data[7:0];
-    wire [7:0] mul_mcand = (mul_op == 2'd1) ? i_magnitude : v_magnitude;
+    wire [7:0] mul_mcand = (mul_op == 2'd1) ? i_abs : v_abs;
     wire [8:0] mul_add = {1'b0, mul_work[15:8]} +
                          (mul_work[0] ? {1'b0, mul_mcand} : 9'd0);
     wire [15:0] mul_shifted = {mul_add[7:0], mul_work[7:1]};
@@ -259,6 +260,8 @@ module tt_um_power_monitor (
             mul_count <= 3'd0;
             mul_work <= 16'd0;
             p_negative <= 1'b0;
+            v_abs <= 8'd0;
+            i_abs <= 8'd0;
             ser_a <= 24'd0;
             ser_b <= 16'd0;
             ser_sub <= 1'b0;
@@ -278,6 +281,8 @@ module tt_um_power_monitor (
             case (state)
                 ST_IDLE: begin
                     if (sample_start) begin
+                        v_abs <= v_magnitude;
+                        i_abs <= i_magnitude;
                         p_negative <= data[15] ^ data[7];
                         mul_op <= 2'd0;
                         mul_count <= 3'd0;
@@ -331,9 +336,9 @@ module tt_um_power_monitor (
                             mul_op <= mul_op + 1'b1;
                             mul_count <= 3'd0;
                             if (mul_op == 2'd0) begin
-                                mul_work <= {8'd0, i_magnitude};
+                                mul_work <= {8'd0, i_abs};
                             end else begin
-                                mul_work <= {8'd0, i_magnitude};
+                                mul_work <= {8'd0, i_abs};
                             end
                             state <= ST_MUL;
                         end else begin
