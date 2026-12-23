@@ -315,14 +315,16 @@ module tt_um_power_monitor (
                 ST_ACC_BYTES: begin
                     mul_work <= {8'd0, mul_work[15:8]};
                     ser_carry <= ser_sum[8];
-                    if (byte_count == 2'd2) begin
-                        if (mul_op == 2'd0)
-                            acc_v2 <= ser_final;
-                        else if (mul_op == 2'd1)
-                            acc_i2 <= ser_final;
-                        else
-                            acc_p <= ser_final;
+                    // Rotate the selected accumulator after every byte so
+                    // the next cycle operates on its next byte.
+                    if (mul_op == 2'd0)
+                        acc_v2 <= ser_final;
+                    else if (mul_op == 2'd1)
+                        acc_i2 <= ser_final;
+                    else
+                        acc_p <= ser_final;
 
+                    if (byte_count == 2'd2) begin
                         if (mul_op != 2'd2) begin
                             mul_op <= mul_op + 1'b1;
                             mul_count <= 3'd0;
